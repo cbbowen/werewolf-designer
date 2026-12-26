@@ -190,7 +190,7 @@ export class FurRenderer {
     u.set(vp, 0); u.set(invert(vp), 16); u.set(L(kd), 32); u.set(L(rd), 48);
     let o = 64; const v = (...a) => { u.set(a, o); o += 4; }, ep = s.envPower, x = (a, k, w = 0) => v(a[0] * k, a[1] * k, a[2] * k, w);
     v(...c.eye, 2 * Math.tan(c.fov / 2) / h); v(time, s.wind, f, .003 + s.keySoft * .035);
-    v(s.length, s.clumping, s.lift, s.curl); v(s.thickness, s.undercoat, s.droop, s.mane); v(s.roughness, s.sheen, s.glow, quality ** -.75);
+    v(s.length, s.clumping, s.lift, s.curl); v(s.thickness, s.undercoat, s.droop, s.mane); v(s.roughness, s.sheen, s.glow, quality ** -.5);
     v(...kd, 0); x(lin(s.keyColor), s.keyPower); v(...rd, 0); x(lin(s.rimColor), s.rimPower);
     x(E.top, ep); x(E.mid, ep); x(E.low, ep); v(...direction(E.at[0] + s.envTurn, E.at[1]), E.at[2]); x(E.glow, ep);
     const bk = .35 + .65 * Math.min(ep, 2); x(E.bg0, bk); x(E.bg1, bk); x(E.floor, 1);

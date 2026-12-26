@@ -53,7 +53,8 @@ fn env(d: vec3f, rough: f32) -> vec3f {
 // Strands: how wide a ribbon is, and the share of them worth drawing at a distance. Below about a pixel wide,
 // fewer and wider ribbons look the same, so distant fur costs less.
 const RIBBON = .0027;
-fn share(dist: f32) -> f32 { return clamp(RIBBON * g.fur2.x / (dist * g.cam.w * 1.1), .45, 1.); }
+// the lower quality steps already draw few, wide ribbons, so they are thinned less or not at all
+fn share(dist: f32) -> f32 { return clamp(RIBBON * g.fur2.x / (dist * g.cam.w * 1.1), clamp(.45 * pow(g.hair.w / 1.13, 1.6), .45, 1.), 1.); }
 fn squeeze(c0: vec3f) -> vec3f {
   // Drop NaN and infinity by their bits (compilers may drop float checks): one bad pixel would stick in the frame blend.
   let bad = (bitcast<vec3u>(c0) & vec3u(0x7f800000u)) == vec3u(0x7f800000u);
