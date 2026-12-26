@@ -98,7 +98,8 @@ export function solve(name, flipped, { J, floor, hand, spread, probe, lift = [0,
     let u, v, dir = m(nrm(A.hand || [.05, -.14, 1])), palm = m(A.palm || [0, -1, 0]), clav = T[2]; const shoulder = () => add(add(X[2], rot(T[2], seg(2, o))), rot(clav, seg(o, o + 1)));
     const wrist = A.ground ? target(s) : A.touch ? add(X[0], rot(T[0], sub(add(probe(m(A.touch)), m(A.off)), J[0]))) : null;
     const aim = () => { if (wrist) { const S = shoulder(), E = middle(S, wrist, len(a), len(b), m(A.elbow || [.55, .1, -1])); u = nrm(sub(E, S)); v = nrm(sub(wrist, E)); } else { const w = spread * (A.up[1] < 0 ? 1 : 0); u = m(nrm([A.up[0] + w, A.up[1], A.up[2]])); v = m(nrm([A.fore[0] + w * .6, A.fore[1], A.fore[2]])); } };
-    aim(); const swing = between(nrm(a), nrm(rot(conj(T[2]), u))); clav = qm(T[2], slerp(ID, swing, .22)); aim(); place(o, clav);
+    aim(); const swing = between(nrm(a), nrm(rot(conj(T[2]), u))); clav = qm(T[2], slerp(ID, swing, .20 + .16 * sst(-.35, .45, rot(conj(T[2]), u)[1]))); // the shoulder blade does about a third of a high lift
+     aim(); place(o, clav);
     const h = cross(u, v); place(o + 1, align(a, cross(a, b), u, h)); let fore = align(b, cross(a, b), v, h);
     const H = align(rot(hq, [0, -1, 0]), rot(hq, [-sg, 0, 0]), dir, palm);
     // share the wrist's twist with the forearm
@@ -118,13 +119,18 @@ export function blend(a, b, t) {
   return { local: a.local.map((q, i) => slerp(q, b.local[i], t)), root: v(a.root, b.root), grip: a.grip.map((g, i) => v(g, b.grip[i])), jaw: m(a.jaw, b.jaw), lids: m(a.lids, b.lids) };
 }
 
-/** Rigid transform of every bone as a dual quaternion (8 numbers each), plus the posed joints. */
+/**
+ * Rigid transform of every bone as a dual quaternion (8 numbers each), plus the posed joints.
+ * Slots 25 and 26 are the upper arms without their roll: the root of the deltoid stays put on the shoulder while the elbow end turns.
+ */
 export function bones(S, J) {
-  const T = [], X = [], D = new Float64Array(25 * 8);
+  const T = [], X = [], D = new Float64Array(27 * 8);
+  const put = (i, q, x, j) => { const t = sub(x, rot(q, j)), d = qm([t[0], t[1], t[2], 0], q); for (let k = 0; k < 4; k++) { D[i * 8 + k] = q[k]; D[i * 8 + 4 + k] = d[k] * .5; } };
   for (let i = 0; i < 25; i++) {
     const p = PAR[i]; T[i] = p < 0 ? S.local[i] : qm(T[p], S.local[i]); X[i] = p < 0 ? add(J[i], S.root) : add(X[p], rot(T[p], sub(J[i], J[p])));
-    const q = T[i], t = sub(X[i], rot(q, J[i])), d = qm([t[0], t[1], t[2], 0], q); for (let k = 0; k < 4; k++) { D[i * 8 + k] = q[k]; D[i * 8 + 4 + k] = d[k] * .5; }
+    put(i, T[i], X[i], J[i]);
   }
+  for (const s of [0, 1]) { const o = 10 + s * 8, q = S.local[o], a = nrm(sub(J[o + 1], J[o])), r = dot(q, a), roll = hypot(r, q[3]) < 1e-6 ? ID : nq([...mulS(a, r), q[3]]); put(25 + s, qm(T[o - 1], qm(q, conj(roll))), X[o], J[o]); }
   return { D, X };
 }
 export const quatOf = m => { // row-major 3x3 rotation

@@ -180,7 +180,7 @@ async function start(data) {
   let old; try { old = localStorage.getItem(KEY); } catch {} const s = read(data?.design) || read(old); if (s) { B = s.body; L = s.look; S = { pose: s.pose, flip: s.flip }; } kept = snap(); sync(); show(wide.matches || data?.tab ? (Object.hasOwn(TABS, data?.tab) ? data.tab : 'Body') : null);
   try {
     fur = await FurRenderer.create(canvas, { onLost: m => fail(new Error(m || 'The graphics card was reset.')) });
-    try { model = await WerewolfModel.load('werewolf.bin', n => { $('mp').value = Math.min(.9, n / 5639408); $('mb').textContent = `Loading the model, ${(n / 1e6).toFixed(1)} MB of 5.7 MB.`; }); } catch (e) { e.code = 'load'; throw e; }
+    try { model = await WerewolfModel.load('werewolf.bin', n => { $('mp').value = Math.min(.9, n / 5702096); $('mb').textContent = `Loading the model, ${(n / 1e6).toFixed(1)} MB of 5.7 MB.`; }); } catch (e) { e.code = 'load'; throw e; }
     $('mb').textContent = 'Placing 640,000 hairs.'; await new Promise(r => setTimeout(r, 30));
     await fur.setMesh({ ...model.arrays, groups: model.groups }); model.set(B).setPose(S.pose, S.flip); model.version || model.update(); shapeChanged(); push();
     frame(tab === 'Face' ? 'Face' : 'Three-quarter', true); $('msg').hidden = true; new ResizeObserver(reroom).observe(canvas);

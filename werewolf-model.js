@@ -205,6 +205,9 @@ export class WerewolfModel {
       if (Math.abs(w) > .001) b.push(i, ...C.map((c, k) => (R[i * 4 + k] - c) * w));
     }
     this._belly = Float32Array.from(b);
+    // how much of the upper arm's roll each vertex takes, by its height along the bone
+    this._arm = new Float64Array(8); this._roll = new Float32Array(n); { const A = JOINT.upperArm, d = JOINT.forearm.map((v, k) => v - A[k]), l = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+      for (let i = 0; i < n; i++) this._roll[i] = cl((((Math.abs(R[i * 4]) - A[0]) * d[0] + (R[i * 4 + 1] - A[1]) * d[1] + (R[i * 4 + 2] - A[2]) * d[2]) / l - .10) / .90, 0, 1); }
   }
 
   // groom is stored in the edge basis of one incident triangle, so it follows any deformation exactly
@@ -359,7 +362,12 @@ export class WerewolfModel {
   }
   _turn(D, P, i, out) {
     const bi = this._bi, bw = this._bw; let x = 0, y = 0, z = 0, w = 0, a = 0, b = 0, c = 0, d = 0; const f = bi[i * 6] * 8;
-    for (let k = i * 6, e = k + 6; k < e; k++) { let v = bw[k]; if (!v) break; const m = bi[k] * 8; if (D[m] * D[f] + D[m + 1] * D[f + 1] + D[m + 2] * D[f + 2] + D[m + 3] * D[f + 3] < 0) v = -v; x += v * D[m]; y += v * D[m + 1]; z += v * D[m + 2]; w += v * D[m + 3]; a += v * D[m + 4]; b += v * D[m + 5]; c += v * D[m + 6]; d += v * D[m + 7]; }
+    for (let k = i * 6, e = k + 6; k < e; k++) { let v = bw[k]; if (!v) break; const m = bi[k] * 8; if (m === 80 || m === 144) { // upper arm: roll builds up from none at the shoulder to all of it at the elbow
+        const r = m === 80 ? 200 : 208, t = this._roll[i], g = (D[m] * D[r] + D[m + 1] * D[r + 1] + D[m + 2] * D[r + 2] + D[m + 3] * D[r + 3] < 0 ? -1 : 1) * (1 - t), n = this._arm; let l = 0;
+        for (let q = 0; q < 8; q++) { n[q] = D[m + q] * t + D[r + q] * g; if (q < 4) l += n[q] * n[q]; } l = 1 / Math.sqrt(l); if (n[0] * D[f] + n[1] * D[f + 1] + n[2] * D[f + 2] + n[3] * D[f + 3] < 0) l = -l; v *= l;
+        x += v * n[0]; y += v * n[1]; z += v * n[2]; w += v * n[3]; a += v * n[4]; b += v * n[5]; c += v * n[6]; d += v * n[7]; continue;
+      }
+      if (D[m] * D[f] + D[m + 1] * D[f + 1] + D[m + 2] * D[f + 2] + D[m + 3] * D[f + 3] < 0) v = -v; x += v * D[m]; y += v * D[m + 1]; z += v * D[m + 2]; w += v * D[m + 3]; a += v * D[m + 4]; b += v * D[m + 5]; c += v * D[m + 6]; d += v * D[m + 7]; }
     const l = 1 / Math.sqrt(x * x + y * y + z * z + w * w); x *= l; y *= l; z *= l; w *= l; a *= l; b *= l; c *= l; d *= l;
     const o = i * 4, px = P[o], py = P[o + 1], pz = P[o + 2], ux = 2 * (y * pz - z * py), uy = 2 * (z * px - x * pz), uz = 2 * (x * py - y * px);
     out[0] = px + w * ux + y * uz - z * uy + 2 * (w * a - d * x + y * c - z * b); out[1] = py + w * uy + z * ux - x * uz + 2 * (w * b - d * y + z * a - x * c); out[2] = pz + w * uz + x * uy - y * ux + 2 * (w * c - d * z + x * b - y * a);
