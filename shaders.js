@@ -328,7 +328,8 @@ fn around(phi: f32, index: f32) -> vec4f {
   let uv = vec2f(phi / 3.14159, (index - ${TABLE.low.toFixed(3)}) / ${(TABLE.high - TABLE.low).toFixed(3)});
   return textureSampleLevel(scatterMap, scatterSmp, (clamp(uv, vec2f(0.), vec2f(1.)) * (vec2f(${TABLE.width}., ${TABLE.height}.) - 1.) + .5) / vec2f(${TABLE.width}., ${TABLE.height}.), 0.);
 }
-struct Fibre { T: vec3f, V: vec3f, Vp: vec3f, sv: f32, av: f32, axis: vec3f, sigma: vec3f, deep: vec3f, rough: f32 };
+struct Fibre { T: vec3f, V: vec3f, Vp: vec3f, sv: f32, av: f32, axis: vec3f, sigma: vec3f, deep: vec3f, twice: vec3f, rough: f32 };
+struct Lobes { c: vec3f, left: vec3f }; // light sent to the viewer, and the share of the lamp left to scatter softly
 // What stays the same for every lamp. roll turns the hair's oval cross-section about its own axis.
 fn fibre(V: vec3f, T: vec3f, n: vec3f, col: vec3f, rough: f32, roll: f32) -> Fibre {
   var f: Fibre; f.T = T; f.V = V; f.sv = clamp(dot(T, V), -1., 1.); f.av = asin(f.sv); f.Vp = safeN(V - f.sv * T);
@@ -336,11 +337,17 @@ fn fibre(V: vec3f, T: vec3f, n: vec3f, col: vec3f, rough: f32, roll: f32) -> Fib
   // What the hair absorbs per radius of path. TRT crosses the hair twice, so it shows the pigment most. A grey coat has
   // no hue of its own to show, but its hairs are dark because of eumelanin, which lets red through best (Chiang 2016).
   f.sigma = -log(col) * .125; f.rough = rough;
-  f.deep = mix(f.sigma, dot(f.sigma, vec3f(.3, .59, .11)) * vec3f(.42, .97, 1.95), g.tint.x); return f;
+  f.deep = mix(f.sigma, dot(f.sigma, vec3f(.3, .59, .11)) * vec3f(.42, .97, 1.95), g.tint.x); f.twice = exp(-f.deep * 8.); return f;
 }
-fn hairLobes(f: Fibre, L: vec3f, back: f32) -> vec3f {
+// A hair never sends out more light than it gets, whatever the settings. "one" and "two" are the shares of
+// a lamp's light that the highlights take, measured by summing them over all directions; they grow as light runs along the hair.
+// What passes through can only use the rest, so turning a highlight up takes light from the glow instead of adding any.
+fn hairLobes(f: Fibre, L: vec3f) -> Lobes {
   let sl = clamp(dot(f.T, L), -1., 1.); let al = asin(sl);
   let cd = max(cos(.5 * (f.av - al)), .2);               // cosine of the difference angle
+  let cl = sqrt(max(1. - sl * sl, .0001));
+  let one = .07 / (cl * sqrt(sqrt(cl))) * g.hair.y; let two = .056 / cl * g.hair.y * g.gloss.y * f.twice;
+  let fit = min(vec3f(1.), .95 / max(one + two, vec3f(1e-4))); let left = max(1. - (one + two) * fit, vec3f(0.));
   let Lp = safeN(L - sl * f.T); let cphi = clamp(dot(Lp, f.Vp), -1., 1.); let phi = acos(cphi);
   let s = f.av + al;                                      // twice the half angle; positive leans toward the tip
   let b = f.rough * f.rough; let tilt = g.gloss.x * 2.;   // widths and shifts below are doubled to match s
@@ -348,14 +355,15 @@ fn hairLobes(f: Fibre, L: vec3f, back: f32) -> vec3f {
   let mR = gauss(b, s + tilt); let mTT = gauss(b * .5 + .08, s - tilt * .5); let mTRT = gauss(b * 2., s - tilt * 1.5);
   let index = sqrt(1.55 * 1.55 - 1. + cd * cd) / cd;      // Bravais index: 1.55 seen from a slant
   let ch = sqrt(.5 + .5 * cphi);
-  var o = vec3f(mR * .25 * ch * fres(sqrt(clamp(.5 + .5 * dot(f.V, L), 0., 1.))) * g.hair.y);
+  var o = fit * mR * .25 * ch * fres(sqrt(clamp(.5 + .5 * dot(f.V, L), 0., 1.))) * g.hair.y;
+  // "Light through hair" below 1 dims the glow. Above 1 it makes the hair clearer, which cannot pass 100%.
   let tt = around(phi, index);
-  o += mTT * tt.x * exp(-f.sigma * tt.z) * back;
+  o += mTT * tt.x * exp(-f.sigma * tt.z / max(g.hair.z, 1.)) * min(vec3f(min(g.hair.z, 1.)), left / (.88 + .14 * sl * sl));
   // an oval hair acts like one whose index changes as it turns, which moves the glints from hair to hair
   let h = dot(safeN(Lp + f.Vp + f.axis * 1e-4), f.axis); let c2 = 2. * h * h - 1.;
   let trt = around(phi, index + g.gloss.z + g.gloss.w * c2);
-  o += mTRT * trt.y * exp(-f.deep * trt.w) * g.hair.y * g.gloss.y;
-  return o / cd;
+  o += fit * mTRT * trt.y * exp(-f.deep * trt.w) * g.hair.y * g.gloss.y;
+  return Lobes(o * cl / (cd * cd), left);
 }
 // Light that has wandered between many hairs. The paper models one hair only, so this is added on top, and kept
 // low enough that the two highlights read. Lamp strengths leave out pi here, so the lobes above are multiplied by it.
@@ -366,7 +374,7 @@ fn hairScatter(L: vec3f, V: vec3f, T: vec3f, n: vec3f, col: vec3f, tr: f32) -> v
   let wrap = clamp((dot(fk, L) + .45) / 2.1, 0., 1.);
   let lum = max(dot(col, vec3f(.3, .59, .11)), .001);
   let tint = pow(clamp(col / lum, vec3f(.05), vec3f(4.)), vec3f((1. - tr) * .2));
-  return col * tint * mix(wrap, kaj * wrap * 1.5, .4);
+  return min(col * tint, vec3f(1.)) * mix(wrap, kaj * wrap * 1.5, .4);
 }
 `;
 
@@ -420,12 +428,13 @@ fn shade(col: vec3f, T: vec3f, V: vec3f, n: vec3f, l: Lit, roll: f32, shine: boo
   for (var k = 0; k < 2; k++) {
     let key = k == 0; let L = select(g.rimDir.xyz, g.keyDir.xyz, key); let tr = select(l.rim, l.key, key); if (tr < .002) { continue; }
     var s = SOFT * hairScatter(L, V, T, n, col, tr) * pow(tr, deep) * select(mix(.35, .8, l.high), mix(.45, 1., l.high), key);
-    if (shine) { s += hairLobes(fib, L, g.hair.z * select(1.5, 1., key)) * tr * 3.14159 * select(.6, mix(.5, 1., l.occ), key); }
+    if (shine) { let h = hairLobes(fib, L); s = s * h.left + h.c * tr * 3.14159 * select(.6, mix(.5, 1., l.occ), key); }
     c += s * select(g.rimCol.rgb, g.keyCol.rgb, key);
   }
   let Nf = safeN(V - T * dot(T, V)); let N = safeN(mix(Nf, n, .65));
-  c += env(N, 1.) * col * pow(vec3f(l.occ), mix(vec3f(1.25), vec3f(.75), col));
-  if (shine) { c += env(reflect(-V, safeN(mix(Nf, n, .35))), .55) * (fres(dot(N, V)) * .5 + .012) * g.hair.y * l.occ * l.occ * l.high; }
+  var gleam = 0.; if (shine) { gleam = min((fres(dot(N, V)) * .5 + .012) * g.hair.y * l.occ * l.occ * l.high, 1.); }
+  c += env(N, 1.) * col * pow(vec3f(l.occ), mix(vec3f(1.25), vec3f(.75), col)) * (1. - gleam);
+  if (shine) { c += env(reflect(-V, safeN(mix(Nf, n, .35))), .55) * gleam; }
   return c;
 }
 // Where the four samples of a pixel sit, measured from its centre (fixed by the WebGPU standard)

@@ -8,7 +8,7 @@ export const MATERIALS = { skin: 0, eyes: 1, nose: 2, claws: 3, teeth: 4, mouth:
 
 export const DEFAULTS = {
   length: 1.15, density: .8, thickness: 1, undercoat: .5, mane: 1, clumping: .62, lift: .26, curl: .08, droop: .22, wind: 0,
-  roughness: .36, sheen: 1, second: 2, warmth: .75, tilt: 6, glints: .6, glow: 1,
+  roughness: .36, sheen: 1, second: 1, warmth: .75, tilt: 6, glints: .6, glow: 1,
   pattern: 'wolf grey', strength: 1, scale: 1, softness: .4, seed: 3, pale: .85, variation: .5,
   base: '#77716d', mark: '#1d1a1b', paleColor: '#cbc3b7', under: '#57504c', eye: '#d98f1f',
   keyAz: 38, keyEl: 42, keyPower: 2.5, keyColor: '#fff5e8', keySoft: .4,
