@@ -8,7 +8,7 @@ export const MATERIALS = { skin: 0, eyes: 1, nose: 2, claws: 3, teeth: 4, mouth:
 
 export const DEFAULTS = {
   length: 1.15, density: .8, thickness: 1, undercoat: .5, mane: 1, clumping: .62, lift: .26, curl: .08, droop: .22, wind: 0,
-  roughness: .36, sheen: 1, second: 1.5, tilt: 6, glints: .6, glow: 1,
+  roughness: .36, sheen: 1, second: 2, warmth: .75, tilt: 6, glints: .6, glow: 1,
   pattern: 'wolf grey', strength: 1, scale: 1, softness: .4, seed: 3, pale: .85, variation: .5,
   base: '#77716d', mark: '#1d1a1b', paleColor: '#cbc3b7', under: '#57504c', eye: '#d98f1f',
   keyAz: 38, keyEl: 42, keyPower: 2.5, keyColor: '#fff5e8', keySoft: .4,
@@ -199,7 +199,7 @@ export class FurRenderer {
     v(2 * R, 2 * R, 2.6 * Math.max(.6, .8 / Math.max(.25, quality)), 0);
     // hairs up to 15% out of round; the paper's section 5.2.3 turns that into a refraction index
     const a2 = (1 - .15 * s.glints) ** 2, e1 = 2 * .55 * a2 - 1.55 + 2, e2 = 2 * .55 / a2 - 1.55 + 2;
-    v(s.tilt * Math.PI / 180, s.second, (e1 + e2) / 2 - 1.55, (e1 - e2) / 2);
+    v(s.warmth, 0, 0, 0); v(s.tilt * Math.PI / 180, s.second, (e1 + e2) / 2 - 1.55, (e1 - e2) / 2);
     const share = Math.min(1, s.density) * quality; this.layers = share > .01 ? Math.round(4 + 6 * quality) : 0;
     v(P[0], P[5], this.nUnder * share, this.nGuard * share); v(this.layers, share / Math.max(quality, .01), 0, 0);
     this.device.queue.writeBuffer(this.ubo, 0, u); this.device.queue.writeBuffer(this.postUbo, 0, new Float32Array([s.exposure, 1, 0, 0]));
