@@ -1,25 +1,25 @@
-# 2. Put the original's skeleton in the pose of the mesh. Edit `est` (joints), `lm` (eyes, nose) and `bad` (parts to leave out) for each mesh; positions are in scan.npz units.
+# 2. Put the original's skeleton in the pose of the mesh. The joints, landmarks and parts to leave out come from models/<name>.py. Run steps 2 to 4 with FIT=<name>.
 import numpy as np,time;from original import *
 from scipy.spatial import cKDTree;from scipy.spatial.transform import Rotation as Ro;from scipy.optimize import least_squares
 from render import render;from PIL import Image
-d=np.load('scan.npz');G=1.72;S=d['P'][::3]*G
+import os,runpy,types;C_=types.SimpleNamespace(**runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)),'models',os.environ['FIT']+'.py')))
+d=np.load('scan.npz');G=C_.G;S=d['P'][::3]*G
 import sys
-Nf=normals(d['P'].astype(float),d['F'])[::3];bad=(S[:,0]>.03*G)&(S[:,0]<.165*G)&(S[:,1]<.205*G)&(S[:,2]>.21*G)|(S[:,1]<.004)
+Nf=normals(d['P'].astype(float),d['F'])[::3];bad=C_.CUT(*(S/G).T)|(S[:,1]<.004)
 
-for a_,b_ in(((.045,.905,.14),(.035,.98,.215)),((-.092,.875,.185),(-.107,.925,.258))):
-    a_,b_=np.array(a_)*G,np.array(b_)*G;t_=np.clip((S-a_)@(b_-a_)/((b_-a_)@(b_-a_)),0,1);bad|=np.linalg.norm(S-a_-t_[:,None]*(b_-a_),axis=1)<.040*G
+for a_,b_ in C_.EARS:
+    a_,b_=np.array(a_)*G,np.array(b_)*G;t_=np.clip((S-a_)@(b_-a_)/((b_-a_)@(b_-a_)),0,1);bad|=np.linalg.norm(S-a_-t_[:,None]*(b_-a_),axis=1)<C_.EAR_R*G
 S=S[~bad];Nf=Nf[~bad];tree=cKDTree(S)
 I={m:i for i,m in enumerate(nm)}
-est=dict(pelvis=(.03,.30,.11),spine=(.04,.37,.13),chest=(.04,.51,.11),neck=(0,.72,.07),upperArmL=(.22,.665,-.01),forearmL=(.43,.54,.03),handL=(.27,.42,.19),upperArmR=(-.2,.64,.07),forearmR=(-.41,.59,.16),handR=(-.35,.82,.31),thighL=(.12,.24,.1),shinL=(.44,.12,.2),thighR=(-.06,.25,.12))
-est={k:np.array(v)*G for k,v in est.items()}
-lm=[(head2w([.0465,.025,.098]),I['head'],(.045,.835,.223)),(head2w([-.0465,.025,.098]),I['head'],(-.03,.822,.24)),(head2w([0,.014,.236]),I['head'],(.03,.780,.328))]
+est={k:np.array(v)*G for k,v in C_.JOINTS.items()}
+lm=[(head2w([.0465,.025,.098]),I['head'],C_.FACE['eyeL']),(head2w([-.0465,.025,.098]),I['head'],C_.FACE['eyeR']),(head2w([0,.014,.236]),I['head'],C_.FACE['nose'])]
 lm=[(a,b_,np.array(c)*G) for a,b_,c in lm]
 nz=lambda v:v/np.linalg.norm(v)
 def frame(a,b_): a=nz(a);c=nz(np.cross(a,b_));return np.stack([a,c,np.cross(a,c)],1)
 def al(a,b_,a2,b2): return frame(np.array(a2),np.array(b2))@frame(np.array(a),np.array(b_)).T
 X=lambda k:J[I[k]]
 R0=[np.eye(3)]*25
-hip=al([1,0,0],[0,1,0],[.18,-.01,-.02],[0,1,.05]);ch=al([1,0,0],[0,1,0],[.42,.025,-.08],[-.04,.21,-.03])
+hip=al([1,0,0],[0,1,0],C_.HIPS,C_.HUP);ch=al([1,0,0],[0,1,0],C_.CHEST,C_.CUP)
 for k in('pelvis','tail1','tail2','tail3'):R0[I[k]]=hip
 R0[I['spine']]=hip;R0[I['chest']]=ch;R0[I['neck']]=ch;R0[I['clavicleL']]=R0[I['clavicleR']]=ch
 hd=al(head2w([0,.014,.236])-head2w([0,.025,.098]),[1,0,0],lm[2][2]-(lm[0][2]+lm[1][2])/2,lm[0][2]-lm[1][2]);R0[4]=R0[5]=hd
@@ -27,7 +27,7 @@ for s in 'LR':
     a,b_,c=X('upperArm'+s),X('forearm'+s),X('hand'+s);u=est['forearm'+s]-est['upperArm'+s];v=est['hand'+s]-est['forearm'+s];hn=np.cross(u,v)
     R0[I['upperArm'+s]]=al(b_-a,np.cross(b_-a,c-b_),u,hn);R0[I['forearm'+s]]=R0[I['hand'+s]]=al(c-b_,np.cross(b_-a,c-b_),v,hn)
     a,b_,c=X('thigh'+s),X('shin'+s),X('metatarsus'+s)
-    u=np.array([.32,-.12,.1]) if s=='L' else np.array([-.08,-.33,.05]);v=np.array([-.19,-.14,-.10]) if s=='L' else np.array([.02,-.05,-.3]);hn=np.cross(u,v)
+    u,v=map(np.array,C_.LEGS[s]);hn=np.cross(u,v)
     R0[I['thigh'+s]]=al(b_-a,np.cross(b_-a,c-b_),u,hn)
     for q in('shin','metatarsus','foot'):R0[I[q+s]]=al(c-b_,np.cross(b_-a,c-b_),v,hn)
 R0=np.array(R0)
@@ -49,7 +49,7 @@ wB=lambda *k:sum(Wt[:,I[x]] for x in k)
 use=(PT==0)*(1-RG['bare'])*(1-np.clip(RG['crotch fluff']*3,0,1))*(1-wB('handL','handR'))*(1-wB('tail1','tail2','tail3'))*(1-wB('footL','footR','metatarsusL','metatarsusR'))
 low=lambda s:np.clip((V[:,1]-.52)/.1,0,1)
 
-use=np.where(V[:,1]<1.0,use*np.clip((V[:,1]-.60)/.16,0,1),use)
+use=np.where(V[:,1]<1.0,use*np.clip((V[:,1]-C_.SHIN[0])/C_.SHIN[1],0,1),use)
 Fa=(wB('forearmL','forearmR')>.35)&(V[:,1]<1.45)
 fa_t=((np.abs(V[:,0])-.565)*.075+(V[:,1]-1.45)*-.38+(V[:,2]+.10)*.16)/(.075**2+.38**2+.16**2)
 use=np.where(Fa,use*np.clip((1.0-fa_t)/.3,0,1),use)
