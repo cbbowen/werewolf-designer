@@ -201,7 +201,7 @@ export class FurRenderer {
     const a2 = (1 - .15 * s.glints) ** 2, e1 = 2 * .55 * a2 - 1.55 + 2, e2 = 2 * .55 / a2 - 1.55 + 2;
     v(s.warmth, 0, 0, 0); v(s.tilt * Math.PI / 180, s.second, (e1 + e2) / 2 - 1.55, (e1 - e2) / 2);
     const share = Math.min(1, s.density) * quality; const away = Math.hypot(...sub(c.eye, c.at));
-    this.layers = share > .01 ? Math.round((3 + 4 * quality) * Math.min(1, Math.max(.5, 2.4 / away * h / 900))) : 0;
+    this.layers = share > .01 ? Math.max(1, Math.round((1 + 6 * quality) * Math.min(1, Math.max(.5, 2.4 / away * h / 900)))) : 0;
     v(P[0], P[5], this.nUnder * share, this.nGuard * share); v(this.layers, share / Math.max(quality, .01), 0, 0);
     this.device.queue.writeBuffer(this.ubo, 0, u); this.device.queue.writeBuffer(this.postUbo, 0, new Float32Array([s.exposure, 1, 0, 0]));
   }
