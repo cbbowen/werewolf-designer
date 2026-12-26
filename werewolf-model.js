@@ -88,6 +88,9 @@ const HEAD_O = [0, 2.155, .30], HEAD_S = 1.28, HP = .20, HC = Math.cos(HP), HN =
 export const toHead = (x, y, z) => { const a = (y - HEAD_O[1]) / HEAD_S, b = (z - HEAD_O[2]) / HEAD_S; return [x / HEAD_S, a * HC + b * HN, -a * HN + b * HC]; };
 const EYE = [.0465, .0250, .0835], EYE_R = .0142, GAZE = nrm([.42, .02, 1]);
 const EAR = [.064, .054, -.044], EAR_UP = nrm([.46, 1, -.26]);
+// ear frame of the sculpt: across the blade, and out of its open face
+const EAR_FWD = (() => { const f = nrm([.62, 0, 1]), d = f[0] * EAR_UP[0] + f[1] * EAR_UP[1] + f[2] * EAR_UP[2]; return nrm(f.map((v, k) => v - EAR_UP[k] * d)); })();
+const EAR_SIDE = [EAR_UP[1] * EAR_FWD[2] - EAR_UP[2] * EAR_FWD[1], EAR_UP[2] * EAR_FWD[0] - EAR_UP[0] * EAR_FWD[2], EAR_UP[0] * EAR_FWD[1] - EAR_UP[1] * EAR_FWD[0]];
 
 // Designs saved before version 2 measured shoulders and chest from a broader default. Same shape, new numbers.
 export function fromVersion1(body) {
@@ -165,7 +168,10 @@ export class WerewolfModel {
       if (!m) {
         const [x, y, z] = e, offEye = 1 - near(e, EYE, .019, .050), ev = (x - EAR[0]) * EAR_UP[0] + (y - EAR[1]) * EAR_UP[1] + (z - EAR[2]) * EAR_UP[2];
         const t = cl((z - .072) / .17, 0, 1.2), ramp = t < .3 ? t * t / .6 : t - .15;   // slope starts at zero, then constant
-        const earIn = sst(-.004, .030, ev) * sst(.014, .032, x) * sst(.030, -.012, z);
+        // Only the ear blade itself follows the ear sliders: measure sideways distance to the sculpted (cupped) blade.
+        const ed = [x - EAR[0], y - EAR[1], z - EAR[2]], eu = ed[0] * EAR_SIDE[0] + ed[1] * EAR_SIDE[1] + ed[2] * EAR_SIDE[2], ew = ed[0] * EAR_FWD[0] + ed[1] * EAR_FWD[1] + ed[2] * EAR_FWD[2];
+        const cup = 11 * Math.min(eu * eu, .0016) - .011, offBlade = Math.hypot(Math.max(0, Math.abs(eu) - .034), Math.max(0, Math.abs(ew - cup) - .012));
+        const earIn = sst(-.006, .032, ev) * sst(.018, .004, offBlade) * sst(.010, .024, x);
         const bx = cl((x - .017) / .049, 0, 1), bc = [.017 + .049 * bx, .036 + .020 * bx, .102 - .042 * bx];
         m = {
           mz: ramp / .85, mw: sst(.070, .150, z) * offEye, md: sst(.084, .172, z), nose: near(e, [0, .002, .2325], .020, .046),
@@ -181,11 +187,22 @@ export class WerewolfModel {
     });
     // belly: push the torso out to a smooth dome, so a full slider gives a round gut whatever the abs underneath do
     const b = [], C = [0, 1.27, 0], E = [.29, .245, .295], up = .37, bi = this._bi, bw = this._bw;
+    // how far out each vertex sits (1 = on the dome), and the same with the muscle relief smoothed away; vertices split by the atlas share one entry
+    const radius = i => Math.hypot(...[0, 1, 2].map(k => (R[i * 4 + k] - C[k]) / (k === 1 && R[i * 4 + 1] > C[1] ? up : E[k]))), weld = new Map(), id = new Int32Array(n).fill(-1), S0 = [];
     for (let i = 0; i < n; i++) {
-      if (this.part[i]) continue; const d = [0, 1, 2].map(k => (R[i * 4 + k] - C[k]) / (k === 1 && R[i * 4 + 1] > C[1] ? up : E[k])), s = Math.hypot(...d); if (s > 1.4 || s < .05) continue;
+      if (this.part[i]) continue; const s = radius(i); if (s > 1.9) continue;
+      const key = Math.round(R[i * 4] * 2e4) + ',' + Math.round(R[i * 4 + 1] * 2e4) + ',' + Math.round(R[i * 4 + 2] * 2e4); let w = weld.get(key);
+      if (w === undefined) { weld.set(key, w = S0.length); S0.push(s); } id[i] = w;
+    }
+    const F = this.arrays.index, links = []; for (let t = 0; t < F.length; t += 3) for (let k = 0; k < 3; k++) { const p = id[F[t + k]], q = id[F[t + (k + 1) % 3]]; if (p >= 0 && q >= 0) links.push(p, q); }
+    let sm = Float32Array.from(S0);
+    for (let it = 0; it < 40; it++) { const sum = sm.slice(), c = new Float32Array(sm.length).fill(1); for (let l = 0; l < links.length; l += 2) { sum[links[l]] += sm[links[l + 1]]; c[links[l]]++; } for (let k = 0; k < sum.length; k++) sum[k] /= c[k]; sm = sum; }
+    for (let i = 0; i < n; i++) {
+      if (id[i] < 0) continue; const s = S0[id[i]], q = sm[id[i]]; if (q > 1.4 || s < .05) continue;
       let torso = 0; for (let k = i * 6; k < i * 6 + 6; k++) if (bi[k] < 3) torso += bw[k] / 255;
-      const h = Math.max(0, .4 - Math.abs(s - 1)) / .4, to = Math.max(s, 1) + h * h * .10, w = (to / s - 1) * sst(-.12, .06, R[i * 4 + 2]) * sst(.3, .9, torso);
-      if (w > .001) b.push(i, ...C.map((c, k) => (R[i * 4 + k] - c) * w));
+      const h = Math.max(0, .4 - Math.abs(q - 1)) / .4, out = (q + 1 + Math.sqrt((q - 1) ** 2 + .004)) / 2 - q, push = (out + h * h * .08) * sst(1.4, 1.25, q);
+      const w = (push + (q - s) * sst(.01, .09, push)) / s * sst(-.12, .06, R[i * 4 + 2]) * sst(.3, .9, torso);
+      if (Math.abs(w) > .001) b.push(i, ...C.map((c, k) => (R[i * 4 + k] - c) * w));
     }
     this._belly = Float32Array.from(b);
   }
