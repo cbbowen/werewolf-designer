@@ -4,6 +4,9 @@
 // Space: metres, right handed, Y up, face toward +Z, the creature's left is +X, feet at y = 0.
 // Topology and vertex order never change; sliders rewrite position, normal and groom only.
 
+import { POSES, REST, solve, blend, bones, quatOf, bakeFingers, curlFingers } from './pose.js';
+export { POSES };
+
 // ---------------------------------------------------------------- sliders
 // unit '%' sliders run -1..1 around the sculpted default; the rest say what they are.
 const S = (id, label, group, tab, lo = 'less', hi = 'more', min = -1, max = 1, def = 0) => ({ id, label, group, tab, lo, hi, min, max, def });
@@ -118,11 +121,22 @@ export class WerewolfModel {
       A.normal[i * 4 + 3] = raw.ao[i] / 255; A.groom[i * 4 + 3] = raw.furLength[i] / 1000; A.position[i * 4 + 3] = 1;
     }
     this.params = { ...DEFAULTS }; this._eff = {}; this.version = 0; this._dirty = true; this._morphed = new Float32Array(n * 3); this._wn = new Float32Array(H.weldCount * 3);
+    this.pose = 'stand'; this.flipped = false; this._mix = 1; this._from = this._now = REST; this._t = new Float32Array(n * 3);
+    const bn = i => { let w = 0; for (let k = i * 6; k < i * 6 + 6; k++) if (raw.bones[k] === 12 || raw.bones[k] === 20) w += raw.weights[k]; return w > 60; }; this._fingers = bakeFingers(A.rest, n, bn);
+    const on = (...b) => { const o = []; for (let i = 0; i < n; i++) { let w = 0; for (let k = i * 6; k < i * 6 + 6; k++) if (b.includes(raw.bones[k])) w += raw.weights[k]; if (w > 200) o.push(i); } return Uint32Array.from(o); };
+    this._soles = on(16, 24).filter(i => !raw.part[i]); this._palms = [on(12), on(20)];
     this._bakeHead(); this._bakeGroom(raw.groom); this.update();
   }
 
   /** Merge slider values. Unknown keys are ignored and values are clamped to each slider's range. */
   set(values) { for (const p of PARAMS) if (p.id in values && Number.isFinite(+values[p.id])) { const v = cl(+values[p.id], p.min, p.max); if (v !== this.params[p.id]) { this.params[p.id] = v; this._dirty = true; } } return this; }
+
+  /** Change pose. Call mixPose(t) with t from 0 to 1 to move there; without glide it is there at once. */
+  setPose(name, flipped = false, glide = false) {
+    if (!Object.hasOwn(POSES, name)) name = 'stand'; if (name === this.pose && flipped === this.flipped) return this;
+    this._from = this._now; this._mix = glide ? 0 : 1; this.pose = name; this.flipped = flipped; this._dirty = true; return this;
+  }
+  mixPose(t) { t = cl(t, 0, 1); if (t !== this._mix) { this._mix = t; this._dirty = true; } return this; }
 
   /** Length of the crotch fluff, 1 = as groomed. Other fur is untouched. */
   setFluff(v) {
@@ -275,26 +289,28 @@ export class WerewolfModel {
     const M = new Float32Array(25 * 12), put = (k, b, m) => { const { D, J } = B[b], r = JOINT[b], d = m ? D.map((v, i) => (i % 3 === 0) !== (i < 3) ? -v : v) : D, jx = m ? -J[0] : J[0], rx = m ? -r[0] : r[0];
       for (let i = 0; i < 3; i++) { M[k * 12 + i * 4] = d[i * 3]; M[k * 12 + i * 4 + 1] = d[i * 3 + 1]; M[k * 12 + i * 4 + 2] = d[i * 3 + 2]; M[k * 12 + i * 4 + 3] = [jx, J[1], J[2]][i] - (d[i * 3] * rx + d[i * 3 + 1] * r[1] + d[i * 3 + 2] * r[2]); } };
     ORDER.forEach((b, i) => { put(i, b, false); if (i >= 9) put(i + 8, b, true); });
-    this.joints = B; return M;
+    this._B = B; this._spread = Math.max(0, clear); return M;
   }
 
   /** Recompute position, normal and groom if any slider changed. Returns true when it did work. */
   update() {
     if (!this._dirty) return false; this._dirty = false;
     const { rest: R, position: P, normal: N, groom: G, index: F } = this.arrays, n = this.vertexCount, Q = this._morphed, p = this._eff; for (const k in this.params) p[k] = base(k, this.params[k]);
+    const aim = this.pose === 'stand' ? REST : POSES[this.pose], mj = this._from.jaw + ((aim.jaw || 0) - this._from.jaw) * this._mix, ml = this._from.lids + ((aim.lids || 0) - this._from.lids) * this._mix; p.jawOpen = Math.max(p.jawOpen, mj); p.eyeOpen = Math.max(-1.15, p.eyeOpen + ml);
     for (let i = 0; i < n; i++) { Q[i * 3] = R[i * 4]; Q[i * 3 + 1] = R[i * 4 + 1]; Q[i * 3 + 2] = R[i * 4 + 2]; }
     if (p.belly) for (let k = 0, b = this._belly; k < b.length; k += 4) for (let c = 0; c < 3; c++) Q[b[k] * 3 + c] += b[k + 1 + c] * p.belly;
     this._face();
     // claws grow from their root
     const cg = p.claws * (p.claws < 0 ? .55 : .9); if (cg) { const t = this.header.partTags, g = this.header.partGroups, pt = this.part; for (let i = 0; i < n; i++) if (pt[i] && g[pt[i]] === 3) { const c = t[pt[i]]; for (let k = 0; k < 3; k++) Q[i * 3 + k] = c[k] + (Q[i * 3 + k] - c[k]) * (1 + cg); } }
-    const M = this._pose(), bi = this._bi, bw = this._bw; let lo = 1e9;
+    const still = this.pose === 'stand' && this._mix >= 1, M = this._pose(), bi = this._bi, bw = this._bw; let lo = 1e9, hiY = -1e9;
+    if (!still) { const a = this._from.grip, b = aim === REST ? REST.grip : solve.grips(this.pose, this.flipped), t = this._mix; curlFingers(this._fingers, Q, a.map((g, i) => g.map((v, k) => v + (b[i][k] - v) * t))); }
     for (let i = 0; i < n; i++) {
       const x = Q[i * 3], y = Q[i * 3 + 1], z = Q[i * 3 + 2]; let X = 0, Y = 0, Z = 0;
       for (let k = i * 6, e = k + 6; k < e; k++) { const w = bw[k]; if (!w) break; const m = bi[k] * 12; X += w * (M[m] * x + M[m + 1] * y + M[m + 2] * z + M[m + 3]); Y += w * (M[m + 4] * x + M[m + 5] * y + M[m + 6] * z + M[m + 7]); Z += w * (M[m + 8] * x + M[m + 9] * y + M[m + 10] * z + M[m + 11]); }
-      P[i * 4] = X / 255; P[i * 4 + 1] = Y / 255; P[i * 4 + 2] = Z / 255; if (!this.part[i] && Y < lo) lo = Y;
+      P[i * 4] = X / 255; P[i * 4 + 1] = Y / 255; P[i * 4 + 2] = Z / 255; if (Y > hiY && !this.part[i]) hiY = Y;
     }
-    lo /= 255; const H = sc(p.height, .22, .25); let top = 0;
-    for (let i = 0; i < n; i++) { P[i * 4] *= H; P[i * 4 + 1] = (P[i * 4 + 1] - lo) * H; P[i * 4 + 2] *= H; if (P[i * 4 + 1] > top) top = P[i * 4 + 1]; }
+    for (const i of this._soles) if (P[i * 4 + 1] < lo) lo = P[i * 4 + 1]; const H = sc(p.height, .22, .25), top = (hiY / 255 - lo) * H; this._place(P, lo, still);
+    for (let i = 0; i < n; i++) { P[i * 4] *= H; P[i * 4 + 1] = (P[i * 4 + 1] - lo) * H; P[i * 4 + 2] *= H; }
     this.height = top; this.scale = H;
     // normals: area weighted, summed over welded vertices so atlas seams stay invisible
     const W = this._wn, wd = this.weld; W.fill(0);
@@ -311,9 +327,39 @@ export class WerewolfModel {
     this.version++; return true;
   }
 
+  // second pass: turn the finished body into the pose. Dual quaternions keep shoulders and elbows from collapsing.
+  _place(P, floor, still) {
+    const B = this._B, J = ORDER.map(b => B[b].J).concat(ORDER.slice(9).map(b => [-B[b].J[0], B[b].J[1], B[b].J[2]])); this._floor = floor; this._now = REST;
+    const v = [0, 0, 0], R = this.arrays.rest, hd = sc(this._eff.hands, .34, .36), hand = { q: quatOf(B.hand.D.map(v => v / hd)), scale: hd };
+    const probe = p => { let b = 9, k = 0; for (let i = 0; i < this.vertexCount; i++) { const d = Math.hypot(R[i * 4] - p[0], R[i * 4 + 1] - p[1], R[i * 4 + 2] - p[2]); if (d < b) { b = d; k = i; } } return [P[k * 4], P[k * 4 + 1], P[k * 4 + 2]]; };
+    const on = { J, floor, hand, spread: this._spread, probe }; let goal = solve(this.pose, this.flipped, on);
+    if (still && goal === REST) { this.joints = J; this._look = null; return; }
+    if (Object.values(POSES[this.pose]).some(a => a?.ground)) for (let n = 0; n < 2; n++) { // set planted hands down by their actual lowest point
+      const { D } = bones(goal, J), L = on.lift || [0, 0]; on.lift = this._palms.map((l, s) => { let y = 9; for (const i of l) { this._turn(D, P, i, v); if (v[1] < y) y = v[1]; } return L[s] + floor - .01 - y; }); goal = solve(this.pose, this.flipped, on);
+    }
+    const S = this._now = blend(this._from, goal, this._mix), { D, X } = bones(S, J); this.joints = X; { const [a, b, c, d] = D.subarray(32, 36); this._look = [2 * (a * c + b * d), 2 * (b * c - a * d), 1 - 2 * (a * a + b * b)]; }
+    for (let i = 0; i < this.vertexCount; i++) { this._turn(D, P, i, v); const o = i * 4; P[o] = v[0]; P[o + 1] = v[1]; P[o + 2] = v[2]; }
+  }
+  _turn(D, P, i, out) {
+    const bi = this._bi, bw = this._bw; let x = 0, y = 0, z = 0, w = 0, a = 0, b = 0, c = 0, d = 0; const f = bi[i * 6] * 8;
+    for (let k = i * 6, e = k + 6; k < e; k++) { let v = bw[k]; if (!v) break; const m = bi[k] * 8; if (D[m] * D[f] + D[m + 1] * D[f + 1] + D[m + 2] * D[f + 2] + D[m + 3] * D[f + 3] < 0) v = -v; x += v * D[m]; y += v * D[m + 1]; z += v * D[m + 2]; w += v * D[m + 3]; a += v * D[m + 4]; b += v * D[m + 5]; c += v * D[m + 6]; d += v * D[m + 7]; }
+    const l = 1 / Math.sqrt(x * x + y * y + z * z + w * w); x *= l; y *= l; z *= l; w *= l; a *= l; b *= l; c *= l; d *= l;
+    const o = i * 4, px = P[o], py = P[o + 1], pz = P[o + 2], ux = 2 * (y * pz - z * py), uy = 2 * (z * px - x * pz), uz = 2 * (x * py - y * px);
+    out[0] = px + w * ux + y * uz - z * uy + 2 * (w * a - d * x + y * c - z * b); out[1] = py + w * uy + z * ux - x * uz + 2 * (w * b - d * y + z * a - x * c); out[2] = pz + w * uz + x * uy - y * ux + 2 * (w * c - d * z + x * b - y * a);
+  }
+
+  /** Which way the face points in the current pose: [yaw, pitch]. */
+  facing() { this._settle(); let x = 0, y = 0, z = 1; if (this._face0) [x, y, z] = this._face0; return [Math.atan2(x, z), Math.asin(cl(y, -1, 1))]; }
+  /** Corners of the box around the finished pose, even while still gliding there. */
+  poseBounds() { this._settle(); return this._box; }
+  _settle() { // measure the finished pose once, then go back to where the glide was
+    const key = this._mix < 1 ? this._mix : null; if (key !== null) this.mixPose(1); this.update();
+    if (this._boxed !== this.version) { const P = this.arrays.position, lo = [9, 9, 9], hi = [-9, -9, -9]; for (let i = 0; i < P.length; i += 4) for (let k = 0; k < 3; k++) { const v = P[i + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; } this._box = { lo, hi }; this._face0 = this._look; this._head = this.joints[4].slice(); this._boxed = this.version; }
+    if (key !== null) this.mixPose(key);
+  }
+
   /** A point on the posed skeleton, for cameras: 'head', 'chest', 'pelvis', ... (metres) */
-  joint(name) { const j = this.joints[name].J, foot = this._ground(); return [j[0] * this.scale, (j[1] - foot) * this.scale, j[2] * this.scale]; }
-  _ground() { const i = 0; const P = this.arrays.position, Q = this._morphed; if (this._gv !== this.version) { this._gv = this.version; const M = this._pose(); let X = 0; for (let k = 0; k < 6; k++) { const m = this._bi[k] * 12; X += this._bw[k] / 255 * (M[m + 4] * Q[0] + M[m + 5] * Q[1] + M[m + 6] * Q[2] + M[m + 7]); } this._gl = X - P[1] / this.scale; } return this._gl; }
+  joint(name) { const j = this.joints[ORDER.indexOf(name)]; return [j[0] * this.scale, (j[1] - this._floor) * this.scale, j[2] * this.scale]; }
 
   // ---------------------------------------------------------------- GPU copies
   createGPUBuffers(device) {
