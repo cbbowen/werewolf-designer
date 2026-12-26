@@ -16,6 +16,7 @@ struct Globals {
   pat: vec4f,        // type, strength, scale, edge softness
   pat2: vec4f,       // seed, pale amount, variation, shadow extinction (m)
   range: vec4f,      // key shadow depth range (m), rim range, shadow strand width, -
+  tint: vec4f,       // pull of the second highlight toward pigment colour, -, -, -
   gloss: vec4f,      // scale tilt (radians), second highlight, index shift and swing of oval hairs
 };
 
@@ -307,12 +308,15 @@ fn around(phi: f32, index: f32) -> vec4f {
   let uv = vec2f(phi / 3.14159, (index - ${TABLE.low.toFixed(3)}) / ${(TABLE.high - TABLE.low).toFixed(3)});
   return textureSampleLevel(scatterMap, scatterSmp, (clamp(uv, vec2f(0.), vec2f(1.)) * (vec2f(${TABLE.width}., ${TABLE.height}.) - 1.) + .5) / vec2f(${TABLE.width}., ${TABLE.height}.), 0.);
 }
-struct Fibre { T: vec3f, V: vec3f, Vp: vec3f, sv: f32, av: f32, axis: vec3f, sigma: vec3f, rough: f32 };
+struct Fibre { T: vec3f, V: vec3f, Vp: vec3f, sv: f32, av: f32, axis: vec3f, sigma: vec3f, deep: vec3f, rough: f32 };
 // What stays the same for every lamp. roll turns the hair's oval cross-section about its own axis.
 fn fibre(V: vec3f, T: vec3f, n: vec3f, col: vec3f, rough: f32, roll: f32) -> Fibre {
   var f: Fibre; f.T = T; f.V = V; f.sv = clamp(dot(T, V), -1., 1.); f.av = asin(f.sv); f.Vp = safeN(V - f.sv * T);
   let a = safeN(cross(T, n)); f.axis = a * cos(roll) + cross(T, a) * sin(roll);
-  f.sigma = -log(col) * .125; f.rough = rough; return f;
+  // What the hair absorbs per radius of path. TRT crosses the hair twice, so it shows the pigment most. A grey coat has
+  // no hue of its own to show, but its hairs are dark because of eumelanin, which lets red through best (Chiang 2016).
+  f.sigma = -log(col) * .125; f.rough = rough;
+  f.deep = mix(f.sigma, dot(f.sigma, vec3f(.3, .59, .11)) * vec3f(.42, .97, 1.95), g.tint.x); return f;
 }
 fn hairLobes(f: Fibre, L: vec3f, back: f32) -> vec3f {
   let sl = clamp(dot(f.T, L), -1., 1.); let al = asin(sl);
@@ -330,7 +334,7 @@ fn hairLobes(f: Fibre, L: vec3f, back: f32) -> vec3f {
   // an oval hair acts like one whose index changes as it turns, which moves the glints from hair to hair
   let h = dot(safeN(Lp + f.Vp + f.axis * 1e-4), f.axis); let c2 = 2. * h * h - 1.;
   let trt = around(phi, index + g.gloss.z + g.gloss.w * c2);
-  o += mTRT * trt.y * exp(-f.sigma * trt.w) * g.hair.y * g.gloss.y;
+  o += mTRT * trt.y * exp(-f.deep * trt.w) * g.hair.y * g.gloss.y;
   return o / cd;
 }
 // Light that has wandered between many hairs. The paper models one hair only, so this is added on top, and kept

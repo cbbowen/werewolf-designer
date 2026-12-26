@@ -26,10 +26,11 @@ Every base model uses the vertices, skin weights, regions and fur of `werewolf.b
 
 ## Hair shading
 
-Each hair is shaded after Marschner et al. 2003, *Light Scattering from Human Hair Fibers*. Light that reflects off the surface makes the first highlight, in the lamp's colour. Light that bounces once inside the hair makes the second, in the hair's colour and nearer the tip. Light that passes straight through makes backlit edges glow. Four settings under Fur, Shine control this:
+Each hair is shaded after Marschner et al. 2003, *Light Scattering from Human Hair Fibers*. Light that reflects off the surface makes the first highlight, in the lamp's colour. Light that bounces once inside the hair makes the second, in the hair's colour and nearer the tip. Light that passes straight through makes backlit edges glow. These settings under Fur, Shine control it:
 
 - Sheen: strength of both highlights
-- Second highlight: strength of the coloured one. ×1.00 is what the paper's model gives; the default is ×1.50 so that it shows through the soft light scattered between hairs
+- Second highlight: strength of the coloured one. ×1.00 is what the paper's model gives; the default is ×2.00 so that it shows through the soft light scattered between hairs
+- Second highlight warmth: at 0% the second highlight takes the coat's own colour, so a grey coat gives a grey one. At 100% it takes the red-gold of light that has passed through natural dark pigment (eumelanin)
 - Highlight spacing: tilt of the hair's scales in degrees, which moves the two apart. The paper gives 5 to 10 for human hair
 - Glints: how oval the hairs are, which varies the second highlight from hair to hair
 
