@@ -31,7 +31,7 @@ export const POSES = {
   howl: { label: 'Howl', jaw: .52, lids: -.7, root: [0, -.05, .06], pelvis: [-.10, 0, 0], spine: [-.12, 0, 0], chest: [-.16, 0, 0], neck: [-.34, 0, 0], head: [-.62, 0, 0], tail: [[-.10, 0], [.05, .1], [.25, .2]],
     arms: { up: [.55, -.76, -.34], fore: [.42, -.78, .40], hand: [.25, -.80, .50], palm: [-.35, .2, .9], grip: 'claw' }, legs: { left: { foot: [.09, 0, .10], yaw: .22 }, right: { foot: [.09, 0, -.06], yaw: .22 } } },
   prowl: { label: 'Prowl', jaw: .34, root: [0, -.30, -.10], pelvis: [.42, .08, 0], spine: [.16, .06, 0], chest: [.12, .08, 0], neck: [-.22, -.06, 0], head: [-.38, -.14, 0], tail: [[.75, 0], [.65, -.2], [.55, -.4]],
-    left: { up: [.55, -.70, .42], fore: [.05, -.42, .90], hand: [-.08, -.42, .90], palm: [-.45, -.80, -.3], grip: 'claw' }, right: { up: [.72, -.62, .02], fore: [.25, -.66, .70], hand: [0, -.50, .86], palm: [-.50, -.75, -.3], grip: 'claw' },
+    left: { up: [.55, -.70, .42], fore: [.05, -.32, .94], hand: [-.08, -.32, .94], palm: [-.45, -.80, -.3], grip: 'claw' }, right: { up: [.72, -.62, .02], fore: [.25, -.48, .84], hand: [0, -.36, .93], palm: [-.50, -.75, -.3], grip: 'claw' },
     legs: { left: { foot: [.10, 0, .34], yaw: .15, hock: .10 }, right: { foot: [.12, 0, -.30], yaw: .3, hock: .25 } } },
   fours: { label: 'On all fours', jaw: .10, root: [0, -.30, -.42], pelvis: [1.02, 0, 0], spine: [.10, 0, 0], chest: [.06, 0, 0], neck: [-.42, 0, 0], head: [-.52, .12, 0], tail: [[.65, 0], [.45, .1], [.40, .2]],
     left: { ground: [.02, .20], grip: 'flat' }, right: { ground: [.02, -.02], grip: 'flat' }, legs: { left: { foot: [.05, 0, -.46], yaw: .1, hock: .1 }, right: { foot: [.05, 0, -.20], yaw: .1, hock: .1 } } },
@@ -91,14 +91,14 @@ export const REST = { local: PAR.map(() => ID), root: [0, 0, 0], grip: [GRIP.rel
  * Solve a pose on a body. J holds the 25 joints after the sliders, floor is the ground height, hand the rotation the
  * sliders gave the left hand, spread how far bulky arms must stay out, probe(p) finds where a rest point of the skin is now.
  */
-export function solve(name, flipped, { J, floor, hand, spread, probe, lift = [0, 0], sink, legLift = [0, 0], propLift = [0, 0], tailR = .075 }) {
+export function solve(name, flipped, { J, floor, hand, spread, probe, lift = [0, 0], sink, legLift = [0, 0], propLift = [0, 0], tailR = .075, arch = 0 }) {
   const P = POSES[name]; if (!P || name === 'stand') { // only the tail moves, and only when it is long enough to reach the ground
     let up = 0; const low = () => { const q = axis([1, 0, 0], up), at = v => J[6][1] + rot(q, sub(v, J[6]))[1]; return min(at(J[7]), at(J[8]), at(add(J[8], [0, -.40 * len(sub(J[8], J[7])) / .28, -.03]))); };
     while (up < 1.5 && low() < floor + .06) up += .04; if (!up) return REST; const local = [...REST.local]; local[6] = axis([1, 0, 0], up); return { ...REST, local };
   }
   const side = k => { const o = k === 'arm' ? [P.left || P.arms || LOW_ARM, P.right || P.arms || LOW_ARM] : [P.legs?.left || {}, P.legs?.right || {}]; return flipped ? o.reverse() : o; };
   const f = flipped ? -1 : 1, e = v => euler([v?.[0], (v?.[1] || 0) * f, (v?.[2] || 0) * f]), T = new Array(25), X = new Array(25), arms = side('arm'), legs = side('leg');
-  const seg = (a, b) => sub(J[b], J[a]), legL = len(seg(13, 14)) + len(seg(14, 15)), k = legL / .81, down = !!P.rest, r0 = P.root || [0, 0, 0], root = [r0[0] * f * k, down ? sink ?? 0 : r0[1] * k, r0[2] * k], bend = P.lean || [1, 0, 0], share = P.share || (down ? [0, .6, .4] : [1, 0, 0]); let extra = 0;
+  const seg = (a, b) => sub(J[b], J[a]), legL = len(seg(13, 14)) + len(seg(14, 15)), k = legL / .81, down = !!P.rest, r0 = P.root || [0, 0, 0], root = [r0[0] * f * k, down ? sink ?? 0 : r0[1] * k, r0[2] * k], bend = P.lean || [1, 0, 0], share = P.share || (down ? [0, .6, .4] : [1, 0, 0]); let extra = arch;
   const place = (i, q) => { T[i] = q; const p = PAR[i]; X[i] = p < 0 ? add(J[i], root) : add(X[p], rot(T[p], seg(p, i))); };
   const torso = () => { const more = (v = [0, 0, 0], w) => e(v.map((c, i) => c + bend[i] * extra * w)); place(0, more(P.pelvis, share[0])); place(1, qm(T[0], more(P.spine, share[1]))); place(2, qm(T[1], more(P.chest, share[2]))); };
   // legs first: feet go where the pose says, and the pelvis sinks until both can reach

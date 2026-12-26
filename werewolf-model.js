@@ -14,7 +14,8 @@ export const PARAMS = [
   S('height', 'Height', 'Build', 'body', 'shorter', 'taller'),
   S('hunch', 'Hunch', 'Build', 'body', 'upright', 'hunched'),
   S('headSize', 'Head size', 'Build', 'body', 'smaller', 'larger'),
-  S('neck', 'Neck', 'Build', 'body', 'slim', 'bull neck'),
+  S('neck', 'Neck thickness', 'Build', 'body', 'slim', 'bull neck'),
+  S('neckLength', 'Neck length', 'Build', 'body', 'shorter', 'longer'),
   S('shoulders', 'Shoulder width', 'Torso', 'body', 'narrow', 'broad'),
   S('chest', 'Chest', 'Torso', 'body', 'lean', 'barrel'),
   S('waist', 'Waist', 'Torso', 'body', 'cinched', 'thick'),
@@ -298,7 +299,7 @@ export class WerewolfModel {
     const ax = (a, b) => nrm(sub(JOINT[b], JOINT[a])), tl = sc(p.tailLength, .55, .45), tb = sc(p.tailBulk, .60, .55);
     const Sx = {
       pelvis: diag(hi, 1, 1 + (hi - 1) * .45 + (wa - 1) * .25), spine: diag(wa * (1 + (hi - 1) * .25) * (1 + (chx - 1) * .3), 1, 1 + (wa - 1) * .9 + (chz - 1) * .25),
-      chest: diag(chx * (1 + (shx - 1) * .45), 1 + (chz - 1) * .10, chz), neck: diag(nk, 1, nk), head: diag(hs, hs, hs), jaw: diag(hs, hs, hs),
+      chest: diag(chx * (1 + (shx - 1) * .45), 1 + (chz - 1) * .10, chz), neck: mul(axial(ax('neck', 'head'), sc(p.neckLength, .60, .45), 1), diag(nk, 1, nk)), head: diag(hs, hs, hs), jaw: diag(hs, hs, hs),
       clavicle: diag(shx * (1 + (chx - 1) * .5), 1 + (ua - 1) * .35, 1 + (ua - 1) * .3 + (chz - 1) * .4),
       upperArm: axial(ax('upperArm', 'forearm'), al, ua), forearm: axial(ax('forearm', 'hand'), al, fa), hand: null,
       thigh: axial(ax('thigh', 'shin'), ll, th), shin: axial(ax('shin', 'metatarsus'), ll, ca), metatarsus: axial(ax('metatarsus', 'foot'), ll, 1 + (ca - 1) * .75), foot: null,
@@ -364,10 +365,10 @@ export class WerewolfModel {
       const { D } = bones(goal, J), L = on.lift || [0, 0]; on.lift = this._palms.map((l, s) => { let y = 9; for (const i of l) { this._turn(D, P, i, v); if (v[1] < y) y = v[1]; } return L[s] + floor - .01 - y; }); goal = solve(this.pose, this.flipped, on);
     }
     const P0 = POSES[this.pose]; if (P0.rest) { // settle onto the ground: the resting parts, legs, elbows and hands each by their lowest skin
-      on.sink = floor + (P0.high || .22) * (J[0][1] - floor) / 1.05 - J[0][1]; on.tailR = .075 * sc(this._eff.tailBulk, .60, .70); on.legLift = [0, 0]; on.propLift = [0, 0]; on.lift = [0, 0]; const f = this.flipped, side = k => { const o = [P0[k]?.left || P0.left || P0.arms, P0[k]?.right || P0.right || P0.arms]; return f ? o.reverse() : o; }, arms = side('arms'), legs = side('legs');
+      on.sink = floor + (P0.high || .22) * (J[0][1] - floor) / 1.05 - J[0][1]; on.tailR = .075 * sc(this._eff.tailBulk, .60, .70); on.arch = 0; on.legLift = [0, 0]; on.propLift = [0, 0]; on.lift = [0, 0]; const f = this.flipped, side = k => { const o = [P0[k]?.left || P0.left || P0.arms, P0[k]?.right || P0.right || P0.arms]; return f ? o.reverse() : o; }, arms = side('arms'), legs = side('legs');
       const swap = b => f && b >= 9 ? b < 17 ? b + 8 : b - 8 : b, rest = P0.rest.map(swap), low = (D, ...b) => { let y = 9; for (const k of b) for (const i of this._by[k]) { this._turn(D, P, i, v); if (v[1] < y) y = v[1]; } return y; };
       for (let n = 0; n < 9; n++) {
-        goal = solve(this.pose, this.flipped, on); const { D } = bones(goal, J); on.sink += floor - .025 - low(D, ...rest);
+        goal = solve(this.pose, this.flipped, on); const { D } = bones(goal, J); on.sink += floor - .025 - low(D, ...rest); if (arms.some(a => a.prop)) on.arch = Math.min(0, on.arch - 1.2 * (floor - .03 - low(D, 2, 9, 17))); // a deep chest or broad shoulder arches the back clear of the ground
         for (const s of [0, 1]) { const o = s * 8; on.legLift[s] += .8 * (floor - .008 - low(D, 15 + o, 16 + o, ...(legs[s].lie ? [14 + o] : []))); if (arms[s].prop) on.propLift[s] += floor - .015 - low(D, 10 + o, 11 + o); if (arms[s].prop || arms[s].ground) on.lift[s] += floor - .01 - low(D, 12 + o); }
       }
       goal = solve(this.pose, this.flipped, on);
