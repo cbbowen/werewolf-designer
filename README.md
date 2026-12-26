@@ -11,7 +11,7 @@ You need a browser with WebGPU, such as a current version of Chrome or Edge.
 - `index.html`, `app.js`: page, controls, camera, history, adaptive drawing. The canvas fills the window, and the camera centres the model in whatever space the controls leave free
 - `choices.js`: starting shapes, coats, surroundings and the coat, fur and light controls
 - `werewolf-model.js`, `werewolf.bin`: the sculpted mesh, and the code that applies the sliders to it
-- `bodybuilder.bin`: another base model (see below)
+- `bodybuilder.bin`, `strut.bin`: other base models (see below)
 - `pose.js`: the poses, and the code that fits a pose to any build. To add one, add an entry to `POSES`
 - `fur.js`, `shaders.js`: the WebGPU fur renderer
 
@@ -21,7 +21,7 @@ A design is saved in the browser as `{ body: {...}, look: {...}, base, pose, fli
 
 Every base model uses the vertices, skin weights, regions and fur of `werewolf.bin`, moved to other places. That is why the sliders, poses and coats work on all of them. A base model file is small: a JSON header (length first, as a 32-bit number), then three 16-bit numbers per vertex that run from `lo` to `hi`. The header also holds the `joints`, the size of the `hand` and `tail` against the original, and where the `middle` and `low` end of a slider lie if not at the sculpt.
 
-`tools/fit` makes one from a scan or a generated mesh in any pose. It puts the original's skeleton in the pose of the mesh, wraps the skin onto the mesh, takes it back out of the pose, and evens out left and right. What the mesh lacks stays as in the original, scaled to match. The joint positions, landmarks and parts to leave out are set by hand for each mesh, so expect to edit them. To list a new model in the page, add it to `BASES` in `choices.js`.
+`tools/fit` makes one from a scan or a generated mesh in any pose. It puts the original's skeleton in the pose of the mesh, wraps the skin onto the mesh, takes it back out of the pose, and evens out left and right. What the mesh lacks stays as in the original, scaled to match. The joint positions, landmarks and parts to leave out are set by hand for each mesh, in `tools/fit/models/<name>.py`. In that folder, run `python 1_read.py mesh.glb`, then steps 2 to 4 with `FIT=<name>` set. To list a new model in the page, add it to `BASES` in `choices.js`.
 
 ## Running it locally
 
