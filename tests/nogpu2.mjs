@@ -1,0 +1,3 @@
+import {createRequire} from 'module';const require=createRequire(import.meta.url);const {chromium}=require('playwright');
+const b=await chromium.launch();for(const [n,init] of [['none',()=>Object.defineProperty(navigator,'gpu',{value:undefined})],['noadapter',()=>Object.defineProperty(navigator,'gpu',{value:{requestAdapter:async()=>null}})]]){const p=await b.newPage({viewport:{width:900,height:600}});await p.addInitScript(init);await p.goto(process.env.BASE_URL||'http://localhost:8123/');await p.waitForFunction(()=>document.getElementById('mp').hidden);console.log(n,'|',await p.innerText('#msg'));await p.screenshot({path:n+'.png'});}
+await b.close();

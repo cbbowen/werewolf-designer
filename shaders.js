@@ -1,0 +1,464 @@
+// WGSL for the fur renderer. Everything shares the Globals block below.
+
+export const COMMON = /* wgsl */`
+struct Globals {
+  vp: mat4x4f, invVp: mat4x4f, keyVp: mat4x4f, rimVp: mat4x4f,
+  cam: vec4f,        // xyz, size of one pixel per metre of depth
+  frame: vec4f,      // time, wind, frame index, sun softness (m)
+  fur: vec4f,        // length, clumping, lift, curl
+  fur2: vec4f,       // thickness, undercoat length, droop, mane length
+  hair: vec4f,       // roughness, sheen, glow-through, width compensation
+  keyDir: vec4f, keyCol: vec4f, rimDir: vec4f, rimCol: vec4f,  // dir.w unused, col premultiplied
+  envTop: vec4f, envMid: vec4f, envLow: vec4f, envDir: vec4f, envGlow: vec4f, // envDir.w = glow tightness
+  bg0: vec4f, bg1: vec4f, floorCol: vec4f,
+  cBase: vec4f, cMark: vec4f, cPale: vec4f, cUnder: vec4f, cEye: vec4f,
+  pat: vec4f,        // type, strength, scale, edge softness
+  pat2: vec4f,       // seed, pale amount, variation, shadow extinction (m)
+  range: vec4f,      // key shadow depth range (m), rim range, shadow strand width, -
+};
+
+fn hash11(n: u32) -> f32 { var x = n * 747796405u + 2891336453u; x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u; return f32((x >> 22u) ^ x) / 4294967295.0; }
+fn hash31(p: vec3f) -> f32 { var q = fract(p * vec3f(.1031, .1030, .0973)); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+fn noise(p: vec3f) -> f32 {
+  let i = floor(p); let f = fract(p); let u = f * f * (3. - 2. * f);
+  let a = mix(mix(hash31(i), hash31(i + vec3f(1,0,0)), u.x), mix(hash31(i + vec3f(0,1,0)), hash31(i + vec3f(1,1,0)), u.x), u.y);
+  let b = mix(mix(hash31(i + vec3f(0,0,1)), hash31(i + vec3f(1,0,1)), u.x), mix(hash31(i + vec3f(0,1,1)), hash31(i + vec3f(1,1,1)), u.x), u.y);
+  return mix(a, b, u.z);
+}
+fn fbm(p: vec3f) -> f32 { return noise(p) * .55 + noise(p * 2.1 + 17.) * .29 + noise(p * 4.3 + 41.) * .16; }
+fn safeN(v: vec3f) -> vec3f { return v / max(length(v), 1e-6); }
+fn octE(n0: vec3f) -> u32 {
+  let n = n0 / (abs(n0.x) + abs(n0.y) + abs(n0.z));
+  let s = select(vec2f(-1.), vec2f(1.), n.xy >= vec2f(0.));
+  return pack2x16snorm(select((1. - abs(n.yx)) * s, n.xy, n.z >= 0.));
+}
+fn octD(e: u32) -> vec3f {
+  let f = unpack2x16snorm(e); var n = vec3f(f, 1. - abs(f.x) - abs(f.y));
+  let t = max(-n.z, 0.); n.x += select(t, -t, n.x >= 0.); n.y += select(t, -t, n.y >= 0.);
+  return normalize(n);
+}
+// Light arriving from the surroundings: sky-to-ground gradient plus one soft glow.
+fn env(d: vec3f, rough: f32) -> vec3f {
+  let up = smoothstep(-.1, .9 , d.y); let dn = (1. - smoothstep(-.7, .1, d.y));
+  let k = mix(g.envDir.w, 1.2, rough);
+  return mix(mix(g.envMid.rgb, g.envTop.rgb, up), g.envLow.rgb, dn)
+    + g.envGlow.rgb * exp((dot(d, g.envDir.xyz) - 1.) * k) * mix(1., .35, rough);
+}
+// HDR values are squeezed before MSAA resolve and expanded in the final pass, which keeps bright hairs smooth.
+fn squeeze(c0: vec3f) -> vec3f {
+  // Drop NaN and infinity by their bits (compilers may drop float checks): one bad pixel would stick in the frame blend.
+  let bad = (bitcast<vec3u>(c0) & vec3u(0x7f800000u)) == vec3u(0x7f800000u);
+  let c = select(clamp(c0, vec3f(0.), vec3f(500.)), vec3f(0.), any(bad));
+  return c / (1. + max(c.r, max(c.g, c.b)));
+}
+`;
+
+// Coat patterns. Runs per strand (compute) and per vertex (skin below the fur).
+export const PATTERN = /* wgsl */`
+struct Coat { root: vec3f, mid: vec3f, tip: vec3f };
+fn pattern(rest: vec3f, n: vec3f, a: vec4f, b: vec4f, c: vec4f, d: vec4f, r1: f32, r2: f32) -> Coat {
+  // a: muzzle head neck ears | b: back belly arms legs | c: hands feet tail bare | d: chest dark - -
+  let seed = g.pat2.x * vec3f(3.17, 5.71, 7.3);
+  let p = vec3f(abs(rest.x), rest.y, rest.z);
+  let str = g.pat.y; let sc = g.pat.z; let soft = mix(.02, .3, g.pat.w);
+  let w1 = fbm(rest * 9. + seed); let w2 = fbm(rest * 26. + seed * 2.);
+  let wob = (w1 - .5) * .5 + (w2 - .5) * .22 + (r1 - .5) * (.08 + soft * .5);
+  let faceish = max(a.x, a.y);
+
+  // how much this spot faces the back / the sky, on every body part
+  let back = clamp(-n.z * .75 + n.y * .45, -1., 1.);
+  let limbOuter = clamp(n.x * sign(rest.x) * .6 - n.z * .5 , -1., 1.);
+  var dorsal = b.x * 1. + b.y * (.12 - .62 * smoothstep(.45, .95, n.z)) + a.z * (back * .85 + .3) + (b.z + b.w) * (limbOuter * .8 + .06)
+             + d.x * (.3 - .5 * smoothstep(.5, .95, n.z)) + c.z * (back * .5 + .45) + a.y * (n.y * .9 + .15) + a.x * (n.y * .8 - .1) + a.w * (-n.z * .6 + .3) - (c.x + c.y) * .1;
+
+  // pale underside: belly, inner limbs, cheeks, chin; shared by all patterns
+  var pale = smoothstep(.15 - soft, .15 + soft, -dorsal + wob * .7 - .05);
+  pale = max(pale, a.x * (1. - smoothstep(-.35, .1, n.y + wob * .4)));
+  pale = max(pale, a.y * (1. - smoothstep(-.5, -.05, n.y - n.z * .15 + wob * .5)));
+  pale *= g.pat2.y;
+
+  var base = mix(g.cBase.rgb, g.cPale.rgb, pale);
+  let mark = g.cMark.rgb;
+  var m = 0.; var tipM = 0.; var tipPale = 0.;
+  let kind = i32(g.pat.x + .5);
+  if (kind == 1) {          // saddle: a dark cape over back, shoulders, crown and tail
+    let reach = mix(.55, -.35, clamp(sc * .5, 0., 1.));
+    m = smoothstep(reach - soft, reach + soft, dorsal + wob);
+    m = max(m, a.w * .8 * str);
+  } else if (kind == 2) {   // brindle: warped, broken stripes that wrap the body and limbs
+    let warp = fbm(rest * vec3f(6., 3., 6.) + seed) * 5. + fbm(rest * 15. + seed) * 1.2;
+    let along = mix(rest.y + abs(rest.x) * .35, rest.z * 1.6 + rest.y * .4, clamp(faceish, 0., 1.));
+    let f = mix(30., 7., clamp(sc * .5, 0., 1.)) * mix(1., 1.5, faceish);
+    let s = sin((along * f + warp) * 6.2832 * .5);
+    let brk = smoothstep(.33, .58, fbm(rest * vec3f(17., 7., 17.) + seed.zxy));
+    m = smoothstep(.25 - soft * 2., .25 + soft * 2., s + (w2 - .5) * .7 + (r1 - .5) * .35) * brk * (1. - pale * .55);
+  } else if (kind == 3) {   // grizzled: scattered silver-tipped hairs, gathered on back and mane
+    let patchy = fbm(rest * mix(14., 3., clamp(sc * .5, 0., 1.)) + seed);
+    let where_ = clamp(.42 + dorsal * .4 + (patchy - .5) * 1.7, .06, 1.);
+    tipPale = step(r2, where_) * (.55 + .45 * r1);
+  } else if (kind == 4) {   // wolf grey: pale hairs with dark tips, heavy along the back
+    let reach = mix(.45, -.45, clamp(sc * .5, 0., 1.));
+    let cape = smoothstep(reach - .3 - soft, reach + .35 + soft, dorsal + wob);
+    tipM = clamp(cape * 1.15 - r1 * .3, 0., 1.);
+    m = cape * .3 + a.w * .35;
+  } else if (kind == 5) {   // patches: large irregular blotches
+    let s = fbm(rest * mix(9., 2.2, clamp(sc * .5, 0., 1.)) + seed * 1.7);
+    m = smoothstep(.5 - soft * .5, .5 + soft * .5, s + (w2 - .5) * .12 + (r1 - .5) * .05);
+  }
+  var o: Coat;
+  var body = mix(base, mark, m * str);
+  // strand to strand variation in lightness and warmth
+  let v = g.pat2.z; let k = 1. + (r2 - .5) * v * 1.1 + (w1 - .5) * v * 1.2;
+  body = max(body * k * mix(vec3f(1.), vec3f(1.08, 1., .88), (r1 - .5) * v), vec3f(.002));
+  o.mid = body;
+  o.root = mix(g.cUnder.rgb, body, .35);
+  o.tip = mix(body * mix(1., 1.18, v), mark, tipM * str);
+  o.tip = mix(o.tip, g.cPale.rgb, tipPale * str);
+  o.mid = mix(o.mid, mix(body, mark, .5), tipPale * str * .5);
+  return o;
+}
+`;
+
+const MESH_IN = /* wgsl */`
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var<storage, read> pos: array<vec4f>;
+@group(0) @binding(2) var<storage, read> nrm: array<vec4f>;
+@group(0) @binding(3) var<storage, read> grm: array<vec4f>;
+struct Fixed { rest: vec3f, ra: u32, rb: u32, rc: u32, rd: u32, p1: u32 };
+@group(0) @binding(4) var<storage, read> fixed_: array<Fixed>;
+`;
+
+// Grows strands from the current mesh. Entry "clumps" runs first, then "strands".
+export const GROW = COMMON + MESH_IN + PATTERN + /* wgsl */`
+struct Seed { i0: u32, i1: u32, i2: u32, bary: u32, ca: u32, cb: u32 };
+struct Clump { p: vec3f, len: f32, m: vec3f, r: f32, t: vec3f, pad: f32 };
+@group(0) @binding(5) var<storage, read> seeds: array<Seed>;
+@group(0) @binding(6) var<storage, read_write> outClumps: array<Clump>;
+@group(0) @binding(6) var<storage, read> clumps: array<Clump>;
+@group(0) @binding(7) var<storage, read_write> strandsOut: array<vec4u>;
+override GUARD_START: u32 = 0u;
+
+struct Root { p: vec3f, n: vec3f, ao: f32, dir: vec3f, len: f32, rest: vec3f, a: vec4f, b: vec4f, c: vec4f, d: vec4f };
+fn root(s: Seed) -> Root {
+  let u = unpack2x16unorm(s.bary); let w = vec3f(1. - u.x - u.y, u.x, u.y);
+  let n = nrm[s.i0] * w.x + nrm[s.i1] * w.y + nrm[s.i2] * w.z;
+  let q = grm[s.i0] * w.x + grm[s.i1] * w.y + grm[s.i2] * w.z;
+  let f0 = fixed_[s.i0]; let f1 = fixed_[s.i1]; let f2 = fixed_[s.i2];
+  var r: Root;
+  r.p = (pos[s.i0] * w.x + pos[s.i1] * w.y + pos[s.i2] * w.z).xyz;
+  r.n = safeN(n.xyz); r.ao = n.w;
+  r.dir = safeN(q.xyz - r.n * dot(q.xyz, r.n) + vec3f(0., -1e-4, 0.));
+  r.rest = f0.rest * w.x + f1.rest * w.y + f2.rest * w.z;
+  r.a = unpack4x8unorm(f0.ra) * w.x + unpack4x8unorm(f1.ra) * w.y + unpack4x8unorm(f2.ra) * w.z;
+  r.b = unpack4x8unorm(f0.rb) * w.x + unpack4x8unorm(f1.rb) * w.y + unpack4x8unorm(f2.rb) * w.z;
+  r.c = unpack4x8unorm(f0.rc) * w.x + unpack4x8unorm(f1.rc) * w.y + unpack4x8unorm(f2.rc) * w.z;
+  r.d = unpack4x8unorm(f0.rd) * w.x + unpack4x8unorm(f1.rd) * w.y + unpack4x8unorm(f2.rd) * w.z;
+  r.len = q.w * g.fur.x * mix(1., g.fur2.w, r.a.z);
+  return r;
+}
+struct Curve { m: vec3f, t: vec3f };
+fn bend(r: Root, len: f32, r1: f32, r2: f32, spread: f32) -> Curve {
+  let side = cross(r.n, r.dir);
+  let d = safeN(r.dir + side * (r1 - .5) * spread + r.n * (r2 - .5) * spread * .4);
+  let lift = g.fur.z;
+  let a0 = safeN(mix(d, r.n, clamp(lift * 1.25 + .16, 0., .97)));
+  let a1 = safeN(mix(d, r.n, clamp(lift * .55 - .02, 0., .97)));
+  var c: Curve;
+  c.m = a0 * len * .45;
+  c.t = c.m + a1 * len * .55;
+  // gravity, limited so hair rests on the skin instead of passing through it
+  c.t.y -= g.fur2.z * len * .55; c.m.y -= g.fur2.z * len * .1;
+  let h = dot(c.t, r.n); c.t += r.n * max(.13 * len - h, 0.);
+  c.t = safeN(c.t) * min(length(c.t), len * .97);
+  return c;
+}
+
+@compute @workgroup_size(64) fn clumpPass(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= arrayLength(&seeds)) { return; }
+  let r = root(seeds[id.x]); let h1 = hash11(id.x * 3u + 1u); let h2 = hash11(id.x * 3u + 2u);
+  let len = r.len * mix(.68, 1.18, h1);
+  let c = bend(r, len, h1, h2, .75);
+  outClumps[id.x] = Clump(r.p, len, r.p + c.m, h2, r.p + c.t, 0.);
+}
+
+@compute @workgroup_size(64) fn strandPass(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) nw: vec3u) {
+  let id = gid.x + gid.y * nw.x * 64u;
+  if (id >= arrayLength(&seeds)) { return; }
+  let s = seeds[id]; let r = root(s);
+  let r1 = hash11(id * 4u); let r2 = hash11(id * 4u + 1u); let r3 = hash11(id * 4u + 2u);
+  let guard = id >= GUARD_START;
+  var len = r.len * mix(.72, 1.1, r3 * r3 * .6 + .4 * r2);
+  if (!guard) { len = r.len * g.fur2.y * mix(.7, 1.1, r3); }
+  if (r.c.w > .15 + .7 * r3) { len = 0.; }
+  var c = bend(r, max(len, 1e-4), r1, r2, select(.7, .42, guard));
+  var pm = r.p + c.m; var pt = r.p + c.t;
+  // two levels of clumping: small wisps gather first, then wisps gather into locks
+  for (var k = 0u; k < 2u; k++) {
+    let ci = select(s.ca, s.cb, k == 0u);
+    if (ci == 0xffffffffu || len <= 0.) { continue; }
+    let cl = clumps[ci]; let q = clamp(len / max(cl.len, 1e-4), 0., 1.);
+    let a = mix(cl.p, cl.m, q); let b = mix(cl.m, cl.t, q); let tgt = mix(a, b, q);
+    let hq = q * .5; let mid = mix(mix(cl.p, cl.m, hq), mix(cl.m, cl.t, hq), hq);
+    let fly = select(1., .25, fract(r1 * 13.7 + f32(k) * .37) < .16);
+    let amt = fly * g.fur.y * smoothstep(.006, .06, r.len) * select(mix(.35, .95, cl.r), mix(.7, 1., cl.r), k == 0u) * select(.8, 1., guard);
+    pt = mix(pt, tgt, amt * q); pm = mix(pm, mid, amt * .42 * q);
+  }
+  let col = pattern(r.rest, r.n, r.a, r.b, r.c, r.d, r1, r2);
+  let tone = mix(.62, 1.22, hash11(id * 4u + 3u)); let relH = clamp(len / max(r.len, 1e-4), 0., 1.);
+  let under = select(1., 0., guard);
+  let cr = mix(col.root, g.cUnder.rgb, under * .6);
+  let cm = mix(col.mid, g.cUnder.rgb, under * .45);
+  let ct = mix(col.tip, mix(col.mid, g.cUnder.rgb, .3), under);
+  // short hair is finer
+  let wid = clamp(sqrt(q0(r) / .075), .34, 1.25) * mix(.75, 1.2, r2) * select(1.35, 1., guard);
+  let o = id * 4u;
+  strandsOut[o] = vec4u(bitcast<vec3u>(r.p), packc(cr));
+  strandsOut[o + 1u] = vec4u(bitcast<vec3u>(pm), packc(cm * tone));
+  strandsOut[o + 2u] = vec4u(bitcast<vec3u>(pt), packc(ct * tone));
+  strandsOut[o + 3u] = vec4u(octE(r.n), pack4x8unorm(vec4f(r.ao, relH, r1, select(.0, 1., guard))), bitcast<u32>(len), bitcast<u32>(wid));
+}
+fn q0(r: Root) -> f32 { return max(r.len / max(g.fur.x, .2), .002); }
+fn packc(c: vec3f) -> u32 { return pack4x8unorm(vec4f(sqrt(clamp(c, vec3f(0.), vec3f(1.))), 1.)); }
+`;
+
+const STRAND_FETCH = /* wgsl */`
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var<storage, read> strands: array<vec4u>;
+override SEGS: u32 = 5u;
+struct Pt { p: vec3f, T: vec3f, t: f32, len: f32, wid: f32, n: vec3f, misc: vec4f, o: u32, id: u32, side: f32 };
+fn point(vid: u32, inst: u32) -> Pt {
+  let vps = (SEGS + 1u) * 2u;
+  var q: Pt; q.id = inst * 32u + vid / vps; q.o = q.id * 4u;
+  let v = vid % vps; q.t = f32(v >> 1u) / f32(SEGS); q.side = f32(v & 1u) * 2. - 1.;
+  let d = strands[q.o + 3u];
+  let a = bitcast<vec3f>(strands[q.o].xyz); let b = bitcast<vec3f>(strands[q.o + 1u].xyz); let c = bitcast<vec3f>(strands[q.o + 2u].xyz);
+  q.n = octD(d.x); q.misc = unpack4x8unorm(d.y); q.len = bitcast<f32>(d.z); q.wid = bitcast<f32>(d.w);
+  let t = q.t; let ab = mix(a, b, t); let bc = mix(b, c, t);
+  q.p = mix(ab, bc, t); q.T = safeN(bc - ab);
+  // curl: a small helix that widens toward the tip
+  let s1 = safeN(cross(q.T, q.n)); let s2 = cross(q.T, s1);
+  let ph = q.misc.z * 6.283 + t * (4. + g.fur.w * 14.);
+  let amp = q.len * (.012 + g.fur.w * .13) * t;
+  q.p += (s1 * cos(ph) + s2 * sin(ph)) * amp;
+  q.T = safeN(q.T + (s2 * cos(ph) - s1 * sin(ph)) * (.05 + g.fur.w * .75) * t);
+  // wind: travelling gusts, strongest at the tips
+  if (g.frame.y > 0.) {
+    let gust = noise(vec3f(a.xy * 2.2, a.z * 2.2 + g.frame.x * 1.3)) + .5 * noise(a * 7. + g.frame.x * 2.6);
+    let w = (vec3f(.8, .06, -.35) * (gust - .45) + s1 * .22 * sin(g.frame.x * 5. + q.misc.z * 40.)) * g.frame.y;
+    q.p += (w - q.n * min(dot(w, q.n), 0.)) * q.len * t * t;
+  }
+  return q;
+}
+`;
+
+export const SHADOW = COMMON + STRAND_FETCH + /* wgsl */`
+override RIM: bool = false;
+@vertex fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst: u32) -> @builtin(position) vec4f {
+  let q = point(vid, inst); let L = select(g.keyDir.xyz, g.rimDir.xyz, RIM);
+  if (q.len < .0005) { return vec4f(2., 2., 2., 1.); }
+  let side = safeN(cross(q.T, L)) * q.side * .5 * .0011 * q.wid * g.range.z * g.fur2.x * (1. - q.t * .7);
+  let w = vec4f(q.p + side, 1.); return select(g.keyVp * w, g.rimVp * w, RIM);
+}
+`;
+export const SHADOW_BODY = COMMON + /* wgsl */`
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var<storage, read> pos: array<vec4f>;
+override RIM: bool = false;
+@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f { let w = vec4f(pos[v].xyz, 1.); return select(g.keyVp * w, g.rimVp * w, RIM); }
+`;
+
+const LIGHT = /* wgsl */`
+@group(0) @binding(8) var keyMap: texture_depth_2d;
+@group(0) @binding(9) var rimMap: texture_depth_2d;
+// Fraction of light that gets through the fur in front of p. Uses depth travelled behind the first
+// surface the light meets, so it fades softly like a volume instead of switching on and off.
+fn through(p: vec3f, map: texture_depth_2d, vp: mat4x4f, range: f32, soft: f32, h: f32, taps: i32) -> f32 {
+  let c = vp * vec4f(p, 1.); let size = f32(textureDimensions(map).x);
+  let uv = (c.xy * vec2f(.5, -.5) + .5) * size;
+  var s = 0.;
+  let rad = 1.2 + soft * size / range;
+  for (var i = 0; i < taps; i++) {
+    let a = h * 6.2832 + f32(i) * 2.39996; let r = sqrt((f32(i) + fract(h * 7.31)) / f32(taps)) * rad;
+    let q = vec2i(uv + vec2f(cos(a), sin(a)) * r);
+    if (any(q < vec2i(0)) || any(q >= vec2i(i32(size)))) { s += 1.; continue; }
+    let first = textureLoad(map, q, 0); if (first >= 1.) { s += 1.; continue; }
+    let d = (c.z - first) * range;
+    s += exp(-max(d - .002, 0.) / g.pat2.w);
+  }
+  return s / f32(taps);
+}
+`;
+
+// Hair lobes follow Karis 2016 (R, TT, TRT) with an added wrap term for scattering inside fur.
+const HAIR = /* wgsl */`
+fn gauss(b: f32, x: f32) -> f32 { return exp(-.5 * x * x / (b * b)) / (2.5066 * b); }
+fn fres(c: f32) -> f32 { let f = 1. - clamp(c, 0., 1.); let f2 = f * f; return .0465 + .9535 * f2 * f2 * f; }
+fn hairLobes(L: vec3f, V: vec3f, T: vec3f, col: vec3f, rough: f32, back: f32) -> vec3f {
+  let sl = clamp(dot(T, L), -1., 1.); let sv = clamp(dot(T, V), -1., 1.); let vl = dot(V, L);
+  let cd = max(cos(.5 * abs(asin(sv) - asin(sl))), .1);
+  let Lp = L - sl * T; let Vp = V - sv * T;
+  let cphi = dot(Lp, Vp) / sqrt(dot(Lp, Lp) * dot(Vp, Vp) + 1e-4);
+  let ch = sqrt(clamp(.5 + .5 * cphi, 0., 1.));
+  let b = rough * rough; let s = sl + sv;
+  var o = vec3f(gauss(b, s + .07 * ch) * .25 * ch * fres(sqrt(clamp(.5 + .5 * vl, 0., 1.))) * g.hair.y);
+  let a = 1. / (1.19 / cd + .36 * cd); let h = ch * (1. + a * (.6 - .8 * cphi));
+  let f = 1. - fres(cd * sqrt(clamp(1. - h * h, 0., 1.)));
+  o += gauss(b * .5 + .08, s - .035) * exp(-3.65 * cphi - 3.98) * f * f * pow(col, vec3f(.5 * sqrt(max(1. - h * h * a * a, 0.)) / cd)) * back;
+  let f3 = fres(cd * .5); let g3 = 1. - f3;
+  o += gauss(b * 2., s - .14) * exp(17. * cphi - 16.78) * g3 * g3 * f3 * pow(col, vec3f(.8 / cd)) * g.hair.y;
+  return o;
+}
+fn hairScatter(L: vec3f, V: vec3f, T: vec3f, n: vec3f, col: vec3f, tr: f32) -> vec3f {
+  let sl = dot(T, L); let kaj = sqrt(max(1. - sl * sl, 0.));
+  let fk = safeN(mix(safeN(V - T * dot(T, V)), n, .62));
+  let wrap = clamp((dot(fk, L) + .45) / 2.1, 0., 1.);
+  let lum = max(dot(col, vec3f(.3, .59, .11)), .001);
+  let tint = pow(clamp(col / lum, vec3f(.05), vec3f(4.)), vec3f((1. - tr) * .2));
+  return col * tint * mix(wrap, kaj * wrap * 1.5, .4);
+}
+`;
+
+export const STRAND = COMMON + STRAND_FETCH + LIGHT + HAIR + /* wgsl */`
+// Centroid sampling matters: at a pixel centre outside a thin hair, plain interpolation runs past the
+// hair's own range, and a slightly negative light value turns pow() into NaN on many graphics cards.
+struct V { @builtin(position) pos: vec4f, @location(0) @interpolate(perspective, centroid) w: vec3f, @location(1) @interpolate(perspective, centroid) T: vec3f, @location(2) @interpolate(perspective, centroid) n: vec3f,
+  @location(3) @interpolate(perspective, centroid) col: vec3f, @location(4) @interpolate(perspective, centroid) lit: vec4f, @location(5) @interpolate(flat) seed: u32, @location(6) @interpolate(perspective, centroid) cov: f32 };
+@vertex fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst: u32) -> V {
+  let q = point(vid, inst); var o: V;
+  if (q.len < .0005) { o.pos = vec4f(2., 2., 2., 1.); return o; }
+  let toCam = g.cam.xyz - q.p; let dist = length(toCam); let view = toCam / dist;
+  let guard = q.misc.w > .5;
+  let taper = select(1. - .55 * q.t, (1. - pow(q.t, 1.7) * .86) * (.72 + .28 * smoothstep(0., .25, q.t)), guard);
+  let w = .0011 * q.wid * g.fur2.x * g.hair.w * taper;
+  let px = dist * g.cam.w * .75; let ww = max(w, px);
+  o.cov = min(w / px, 1.);
+  o.w = q.p + safeN(cross(q.T, view)) * q.side * ww * .5;
+  o.pos = g.vp * vec4f(o.w, 1.); o.T = q.T; o.n = q.n;
+  let c0 = unpack4x8unorm(strands[q.o].w).rgb; let c1 = unpack4x8unorm(strands[q.o + 1u].w).rgb; let c2 = unpack4x8unorm(strands[q.o + 2u].w).rgb;
+  let c = mix(mix(c0, c1, smoothstep(0., .5, q.t)), c2, smoothstep(.52, .86, q.t)); o.col = c * c;
+  let h = fract(q.misc.z * 17.3 + f32(q.id & 255u) * .618 + g.frame.z * .381966);
+  let height = q.t * q.misc.y;
+  o.lit = vec4f(through(q.p, keyMap, g.keyVp, g.range.x, g.frame.w, h, 4), through(q.p, rimMap, g.rimVp, g.range.y, .004, h, 3),
+    q.misc.x * mix(.1, 1., pow(height, 1.15)), height);
+  o.seed = q.id;
+  return o;
+}
+struct F { @location(0) c: vec4f, @builtin(sample_mask) m: u32 };
+@fragment fn fs(i: V) -> F {
+  var o: F;
+  let T = safeN(i.T); let V = safeN(g.cam.xyz - i.w); let n = safeN(i.n);
+  // stochastic coverage for hairs thinner than a pixel
+  o.m = 15u;
+  if (i.cov < .98) {
+    o.m = 0u; let s = u32(i.pos.x) * 1973u + u32(i.pos.y) * 9277u + i.seed * 26699u + u32(g.frame.z) * 7919u;
+    for (var k = 0u; k < 4u; k++) { if (hash11(s + k * 101u) < i.cov) { o.m |= 1u << k; } }
+  }
+  let col = max(i.col, vec3f(.003)); let lit = clamp(i.lit, vec4f(0.), vec4f(1.)); let occ = lit.z; let rough = g.hair.x;
+  let deep = mix(.8, .38, clamp(dot(col, vec3f(.33)) * 1.6, 0., 1.)); // pale fur lets more light wander inside
+  var c = vec3f(0.);
+  { let tr = lit.x; let L = g.keyDir.xyz;
+    c += g.keyCol.rgb * (hairLobes(L, V, T, col, rough, g.hair.z) * tr * mix(.5, 1., occ) * 1.6 + hairScatter(L, V, T, n, col, tr) * pow(tr, deep) * mix(.45, 1., lit.w)); }
+  { let tr = lit.y; let L = g.rimDir.xyz;
+    c += g.rimCol.rgb * (hairLobes(L, V, T, col, rough, g.hair.z * 1.5) * tr * 1.6 + hairScatter(L, V, T, n, col, tr) * pow(tr, deep) * mix(.35, .8, lit.w)); }
+  let Nf = safeN(V - T * dot(T, V)); let N = safeN(mix(Nf, n, .65));
+  let sky = env(N, 1.);
+  c += sky * col * pow(vec3f(occ), mix(vec3f(1.25), vec3f(.75), col));
+  let R = reflect(-V, safeN(mix(Nf, n, .35)));
+  c += env(R, .55) * (fres(dot(N, V)) * .5 + .012) * g.hair.y * occ * occ * lit.w;
+  o.c = vec4f(squeeze(c), 1.);
+  return o;
+}
+`;
+
+// Skin below the fur, plus eyes, nose, claws, teeth, mouth (chosen by instance index).
+export const BODY = COMMON + MESH_IN + PATTERN + LIGHT + /* wgsl */`
+struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) col: vec3f, @location(3) bare: f32, @location(4) ao: f32, @location(5) @interpolate(flat) kind: u32, @location(6) rest: vec3f, @location(7) dark: f32 };
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) kind: u32) -> V {
+  let f = fixed_[v]; let N = nrm[v]; var o: V;
+  o.w = pos[v].xyz; o.pos = g.vp * vec4f(o.w, 1.); o.n = N.xyz; o.ao = N.w; o.kind = kind; o.rest = f.rest;
+  let c = unpack4x8unorm(f.rc); o.bare = c.w; let dk = unpack4x8unorm(f.rd); o.dark = dk.y;
+  let k = pattern(f.rest, N.xyz, unpack4x8unorm(f.ra), unpack4x8unorm(f.rb), c, dk, .5, .5);
+  o.col = mix(k.root, k.mid, .4);
+  return o;
+}
+fn ggx(nh: f32, a: f32) -> f32 { let d = nh * nh * (a * a - 1.) + 1.; return a * a / (3.14159 * d * d); }
+@fragment fn fs(i: V) -> @location(0) vec4f {
+  var n = safeN(i.n); let V = safeN(g.cam.xyz - i.w);
+  var alb = vec3f(.022, .018, .017); var rough = .48; var glow = vec3f(0.); var spec = .04; var fuzz = 0.;
+  if (i.kind == 0u) {
+    fuzz = 1. - i.bare; alb = mix(mix(vec3f(.075, .036, .033), alb, max(i.dark, step(i.bare, .3))), i.col * .3, fuzz); rough = mix(.45, .9, fuzz);
+    let bump = noise(i.rest * 420.) - .5; n = safeN(n + (bump * .3) * vec3f(noise(i.rest * 300.) - .5, bump, noise(i.rest * 260.) - .5));
+  } else if (i.kind == 1u) {
+    let side = sign(i.rest.x); let d = dot(n, safeN(vec3f(side * .42, .02, 1.))); let r = acos(clamp(d, -1., 1.));
+    let iris = (1. - smoothstep(.7, .78, r)); let fib = .7 + .5 * noise(vec3f(atan2(n.y, n.x) * 9., r * 4., side));
+    alb = mix(vec3f(.16, .12, .1), g.cEye.rgb * fib * mix(1.25, .45, smoothstep(.3, .72, r)), iris);
+    alb *= smoothstep(.27, .33, r); alb *= mix(1., .1, smoothstep(.72, .8, r) * (1. - smoothstep(.86, 1.2, r))); rough = .06; glow = g.cEye.rgb * iris * smoothstep(.27, .4, r) * .06;
+  } else if (i.kind == 2u) { alb = vec3f(.012, .011, .012); rough = .3 + .16 * noise(i.rest * 500.); n = safeN(n + (vec3f(noise(i.rest * 520.), noise(i.rest * 520. + 9.), noise(i.rest * 520. + 21.)) - .5) * .4); }
+  else if (i.kind == 3u) { alb = vec3f(.035, .03, .027); rough = .33; }
+  else if (i.kind == 4u) { alb = vec3f(.62, .55, .42); rough = .22; }
+  else if (i.kind == 5u) { alb = vec3f(.16, .035, .035); rough = .3; }
+  let h = hash31(vec3f(i.pos.xy, g.frame.z));
+  let tk = through(i.w + n * .003, keyMap, g.keyVp, g.range.x, g.frame.w + .003, h, 5); let tr = through(i.w + n * .003, rimMap, g.rimVp, g.range.y, .005, h, 4);
+  let deep = mix(1., .16, fuzz); // skin sits in the shade of the fur above it
+  var c = alb * env(n, 1.) * i.ao * deep;
+  let nv = clamp(dot(n, V), .02, 1.); let F = spec + (1. - spec) * pow(1. - nv, 5.) * (1. - rough);
+  c += env(reflect(-V, n), rough) * F * i.ao * (1. - fuzz);
+  for (var k = 0; k < 2; k++) {
+    let L = select(g.rimDir.xyz, g.keyDir.xyz, k == 0); let lc = select(g.rimCol.rgb * tr, g.keyCol.rgb * tk, k == 0);
+    let nl = max(dot(n, L), 0.); let H = safeN(L + V);
+    c += lc * nl * (alb * mix(1., .5, fuzz) + ggx(clamp(dot(n, H), 0., 1.), max(rough * rough, .012)) * (spec + .96 * pow(1. - clamp(dot(H, V), 0., 1.), 5.)) * .25 / max(nl * .5 + nv * .5, .1) * (1. - fuzz));
+  }
+  return vec4f(squeeze(c + glow), 1.);
+}
+`;
+
+// Backdrop and floor in one full-screen pass.
+export const STAGE = COMMON + /* wgsl */`
+@group(0) @binding(0) var<uniform> g: Globals;
+` + LIGHT + /* wgsl */`
+struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> V { let p = vec2f(f32(i & 1u) * 4. - 1., f32(i >> 1u) * 4. - 1.); return V(vec4f(p, 1., 1.), p); }
+struct F { @location(0) c: vec4f, @builtin(frag_depth) z: f32 };
+@fragment fn fs(i: V) -> F {
+  let far = g.invVp * vec4f(i.uv, 1., 1.); let d = normalize(far.xyz / far.w - g.cam.xyz);
+  let el = d.y; var c = mix(g.bg0.rgb, g.bg1.rgb, smoothstep(-.18, .62, el));
+  let az = safeN(vec3f(d.x, 0., d.z)); let bk = -safeN(vec3f(g.cam.x, 0., g.cam.z));
+  c *= .55 + .75 * exp(-(1. - dot(az, bk)) * 5. - (el - .02) * (el - .02) * 6.);
+  var o: F; o.z = 1.;
+  if (d.y < -.0005) {
+    let t = -g.cam.y / d.y; let p = g.cam.xyz + d * t; let r = length(p.xz);
+    if (t > 0. && r < 14.) {
+      let h = hash31(vec3f(i.pos.xy, g.frame.z));
+      let s = through(p + vec3f(0., .002, 0.), keyMap, g.keyVp, g.range.x, .05, h, 12); let s2 = through(p + vec3f(0., .002, 0.), rimMap, g.rimVp, g.range.y, .05, h, 8);
+      let feet = exp(-dot(vec2f(abs(p.x) - .27, p.z - .06), vec2f(abs(p.x) - .27, p.z - .06)) * 26.) * .62 + exp(-r * r * 2.2) * .4;
+      let grain = .93 + .14 * noise(p * 60.);
+      let lit = g.floorCol.rgb * grain * (g.keyCol.rgb * max(g.keyDir.y, 0.) * s * .8 + g.rimCol.rgb * max(g.rimDir.y, 0.) * s2 * .35 + env(vec3f(0., 1., 0.), 1.) * (1. - clamp(feet, 0., .9)));
+      c = mix(lit, c, smoothstep(1.2, 5.5, r));
+      let cp = g.vp * vec4f(p, 1.); o.z = clamp(cp.z / cp.w, 0., 1.);
+    }
+  }
+  o.c = vec4f(squeeze(c), 1.); return o;
+}
+`;
+
+export const POST = /* wgsl */`
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> k: vec4f; // exposure, vignette
+struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> V { let p = vec2f(f32(i & 1u) * 4. - 1., f32(i >> 1u) * 4. - 1.); return V(vec4f(p, 0., 1.), p); }
+@fragment fn copy(i: V) -> @location(0) vec4f { return textureLoad(src, vec2i(i.pos.xy), 0); }
+// Filmic curve that keeps picked coat colours close to what was chosen (after Khronos PBR Neutral, without its toe, which oversaturated dark fur).
+fn tone(c0: vec3f) -> vec3f {
+  var c = c0;
+  let p = max(c.r, max(c.g, c.b)); if (p < .76) { return c; }
+  let np = 1. - .0576 / (p + .24 - .76); c *= np / p;
+  return mix(c, vec3f(np), 1. - 1. / (.15 * (p - np) + 1.));
+}
+@fragment fn show(i: V) -> @location(0) vec4f {
+  let s = textureLoad(src, vec2i(i.pos.xy), 0).rgb; var c = s / max(1. - max(s.r, max(s.g, s.b)), .002);
+  c *= k.x * (1. - k.y * dot(i.uv, i.uv) * .28); c = max(tone(c), vec3f(0.));
+  c = select(1.055 * pow(c, vec3f(1. / 2.4)) - .055, c * 12.92, c < vec3f(.0031308));
+  let n = fract(sin(dot(i.pos.xy, vec2f(12.9898, 78.233))) * 43758.5453) - .5;
+  return vec4f(c + n / 255., 1.);
+}
+`;
