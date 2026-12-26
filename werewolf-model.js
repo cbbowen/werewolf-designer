@@ -127,7 +127,7 @@ export class WerewolfModel {
     this.pose = 'stand'; this.flipped = false; this._mix = 1; this._from = this._now = REST; this._t = new Float32Array(n * 3);
     const bn = i => { let w = 0; for (let k = i * 6; k < i * 6 + 6; k++) if (raw.bones[k] === 12 || raw.bones[k] === 20) w += raw.weights[k]; return w > 60; }; this._fingers = bakeFingers(A.rest, n, bn);
     const on = (...b) => { const o = []; for (let i = 0; i < n; i++) { let w = 0; for (let k = i * 6; k < i * 6 + 6; k++) if (b.includes(raw.bones[k])) w += raw.weights[k]; if (w > 200) o.push(i); } return Uint32Array.from(o); };
-    this._soles = on(16, 24).filter(i => !raw.part[i]); this._palms = [on(12), on(20)];
+    this._soles = on(16, 24).filter(i => !raw.part[i]); this._palms = [on(12), on(20)]; this._by = Array.from({ length: 25 }, () => []); for (let i = 0; i < n; i++) if (!raw.part[i] || raw.bones[i * 6] >= 9) this._by[raw.bones[i * 6]].push(i); // vertices by the bone that moves them most
     this._bakeHead(); this._bakeGroom(raw.groom); this.update();
   }
 
@@ -351,14 +351,27 @@ export class WerewolfModel {
   _place(P, floor, still) {
     const B = this._B, J = ORDER.map(b => B[b].J).concat(ORDER.slice(9).map(b => [-B[b].J[0], B[b].J[1], B[b].J[2]])); this._floor = floor; this._now = REST;
     const v = [0, 0, 0], R = this.arrays.rest, hd = sc(this._eff.hands, .34, .36), hand = { q: quatOf(B.hand.D.map(v => v / hd)), scale: hd };
-    const probe = p => { let b = 9, k = 0; for (let i = 0; i < this.vertexCount; i++) { const d = Math.hypot(R[i * 4] - p[0], R[i * 4 + 1] - p[1], R[i * 4 + 2] - p[2]); if (d < b) { b = d; k = i; } } return [P[k * 4], P[k * 4 + 1], P[k * 4 + 2]]; };
+    const near = this._near ??= {}, probe = p => { let b = 9, k = near[p] ?? 0; if (!(p in near)) for (let i = 0; i < this.vertexCount; i++) { const d = Math.hypot(R[i * 4] - p[0], R[i * 4 + 1] - p[1], R[i * 4 + 2] - p[2]); if (d < b) { b = d; near[p] = k = i; } } return [P[k * 4], P[k * 4 + 1], P[k * 4 + 2]]; };
     const on = { J, floor, hand, spread: this._spread, probe }; let goal = solve(this.pose, this.flipped, on);
     if (still && goal === REST) { this.joints = J; this._look = null; return; }
-    if (Object.values(POSES[this.pose]).some(a => a?.ground)) for (let n = 0; n < 2; n++) { // set planted hands down by their actual lowest point
+    if (!POSES[this.pose].rest && Object.values(POSES[this.pose]).some(a => a?.ground)) for (let n = 0; n < 2; n++) { // set planted hands down by their actual lowest point
       const { D } = bones(goal, J), L = on.lift || [0, 0]; on.lift = this._palms.map((l, s) => { let y = 9; for (const i of l) { this._turn(D, P, i, v); if (v[1] < y) y = v[1]; } return L[s] + floor - .01 - y; }); goal = solve(this.pose, this.flipped, on);
+    }
+    const P0 = POSES[this.pose]; if (P0.rest) { // settle onto the ground: the resting parts, legs, elbows and hands each by their lowest skin
+      on.sink = floor + (P0.high || .22) * (J[0][1] - floor) / 1.05 - J[0][1]; on.tailR = .075 * sc(this._eff.tailBulk, .60, .70); on.legLift = [0, 0]; on.propLift = [0, 0]; on.lift = [0, 0]; const f = this.flipped, side = k => { const o = [P0[k]?.left || P0.left || P0.arms, P0[k]?.right || P0.right || P0.arms]; return f ? o.reverse() : o; }, arms = side('arms'), legs = side('legs');
+      const swap = b => f && b >= 9 ? b < 17 ? b + 8 : b - 8 : b, rest = P0.rest.map(swap), low = (D, ...b) => { let y = 9; for (const k of b) for (const i of this._by[k]) { this._turn(D, P, i, v); if (v[1] < y) y = v[1]; } return y; };
+      for (let n = 0; n < 9; n++) {
+        goal = solve(this.pose, this.flipped, on); const { D } = bones(goal, J); on.sink += floor - .025 - low(D, ...rest);
+        for (const s of [0, 1]) { const o = s * 8; on.legLift[s] += .8 * (floor - .008 - low(D, 15 + o, 16 + o, ...(legs[s].lie ? [14 + o] : []))); if (arms[s].prop) on.propLift[s] += floor - .015 - low(D, 10 + o, 11 + o); if (arms[s].prop || arms[s].ground) on.lift[s] += floor - .01 - low(D, 12 + o); }
+      }
+      goal = solve(this.pose, this.flipped, on);
     }
     const S = this._now = blend(this._from, goal, this._mix), { D, X } = bones(S, J); this.joints = X; { const [a, b, c, d] = D.subarray(32, 36); this._look = [2 * (a * c + b * d), 2 * (b * c - a * d), 1 - 2 * (a * a + b * b)]; }
     for (let i = 0; i < this.vertexCount; i++) { this._turn(D, P, i, v); const o = i * 4; P[o] = v[0]; P[o + 1] = v[1]; P[o + 2] = v[2]; }
+    if (this._mix > 0 && this._mix < 1) { // halfway between two poses a limb can swing through the ground: carry the body over it
+      let y = 9; for (let i = 1; i < P.length; i += 4) if (P[i] < y) y = P[i]; const up = floor - .06 - y;
+      if (up > 0) { S.root[1] += up; for (let i = 1; i < P.length; i += 4) P[i] += up; for (const j of X) j[1] += up; }
+    }
   }
   _turn(D, P, i, out) {
     const bi = this._bi, bw = this._bw; let x = 0, y = 0, z = 0, w = 0, a = 0, b = 0, c = 0, d = 0; const f = bi[i * 6] * 8;
