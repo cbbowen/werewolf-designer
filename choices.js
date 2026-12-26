@@ -6,8 +6,8 @@ ENVIRONMENTS.bloodmoon = { top: [.16, .07, .09], mid: [.30, .10, .08], low: [.07
 
 export const PRESETS = {
   'Alpha brute': { hunch: .15, headSize: -.1, neck: .7, shoulders: .8, chest: .8, upperArm: .8, forearm: .7, hands: .35, thighs: .5, calves: .4, muzzleDepth: .35, muzzleWidth: .3, jawWidth: .6, brow: .6, browAngle: .4, eyeSize: -.2, earSize: -.25, fangs: .3 },
-  'Lean stalker': { hunch: .45, height: .15, shoulders: -.2, chest: -.5, waist: -.7, upperArm: -.55, forearm: -.3, armLength: .6, hands: .3, claws: .5, legLength: .5, thighs: -.45, calves: -.3, neck: -.4, tailLength: .3, muzzleLength: .5, muzzleWidth: -.4, cheeks: -.3, earSize: .35, eyeSlant: .5, eyeOpen: -.2 },
-  'Old silverback': { hunch: .9, neck: .5, chest: .6, belly: .6, waist: .5, shoulders: .5, armLength: .4, forearm: .8, hands: .5, legLength: -.45, thighs: .1, headSize: .25, muzzleDepth: .5, muzzleLength: -.2, brow: .9, eyeOpen: -.45, earSize: -.3, earSplay: .5, jawWidth: .4, cheeks: .5 },
+  'Lean stalker': { hunch: .45, height: .15, shoulders: -.2, chest: -.5, waist: -.4, belly: -1, upperArm: -.55, forearm: -.3, armLength: .6, hands: .3, claws: .5, legLength: .5, thighs: -.45, calves: -.3, neck: -.4, tailLength: .3, muzzleLength: .5, muzzleWidth: -.4, cheeks: -.3, earSize: .35, eyeSlant: .5, eyeOpen: -.2 },
+  'Old silverback': { hunch: .9, neck: .5, chest: .6, belly: .47, waist: .72, shoulders: .5, armLength: .4, forearm: .8, hands: .5, legLength: -.45, thighs: .1, headSize: .25, muzzleDepth: .5, muzzleLength: -.2, brow: .9, eyeOpen: -.45, earSize: -.3, earSplay: .5, jawWidth: .4, cheeks: .5 },
   'Young pack wolf': { height: -.4, hunch: -.3, headSize: .35, neck: -.35, shoulders: -.3, chest: -.3, upperArm: -.4, forearm: -.3, feet: .3, muzzleLength: -.3, muzzleDepth: -.2, earSize: .7, eyeSize: .5, brow: -.5, browAngle: -.4, jawOpen: .1, fangs: -.4, tailBulk: .5 },
 };
 export const COATS = {

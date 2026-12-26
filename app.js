@@ -1,4 +1,4 @@
-import { WerewolfModel, PARAMS, DEFAULTS, POSES, fromVersion1 } from './werewolf-model.js';
+import { WerewolfModel, PARAMS, DEFAULTS, POSES, VERSION, upgrade } from './werewolf-model.js';
 import { FurRenderer, DEFAULTS as FUR, ENVIRONMENTS } from './fur.js';
 import { COATS, LIGHTS, PRESETS, PANES } from './choices.js';
 const LOOK = { ...FUR, fluff: 1 }; // fluff is the model's own fur setting, the rest belong to the renderer
@@ -7,12 +7,12 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 
 // ---------------------------------------------------------------- the design: body and face sliders in B, coat, fur and light in L
 let B = { ...DEFAULTS }, L = { ...LOOK }, S = { pose: 'stand', flip: false }, tab = 'Body', bare = false, model, fur, still = 0;
-const past = [], future = [], snap = () => ({ v: 2, body: { ...B }, look: { ...L }, ...S }), same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const past = [], future = [], snap = () => ({ v: VERSION, body: { ...B }, look: { ...L }, ...S }), same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 let kept = snap();
 function read(o) { // accepts a saved design, or the older text that held only body sliders
   if (typeof o === 'string') { try { o = JSON.parse(o); } catch { return null; } }
   if (!o || typeof o !== 'object') return null;
-  const b0 = o.body ?? (o.look ? {} : o), b = o.v >= 2 ? b0 : fromVersion1(b0), l = o.look ?? {}, out = { body: { ...DEFAULTS }, look: { ...LOOK }, pose: Object.hasOwn(POSES, o.pose) ? o.pose : 'stand', flip: o.flip === true }; let n = o.body || o.look ? 1 : 0;
+  const b0 = o.body ?? (o.look ? {} : o), b = upgrade(b0, o.v), l = o.look ?? {}, out = { body: { ...DEFAULTS }, look: { ...LOOK }, pose: Object.hasOwn(POSES, o.pose) ? o.pose : 'stand', flip: o.flip === true }; let n = o.body || o.look ? 1 : 0;
   for (const p of PARAMS) if (Number.isFinite(b[p.id])) { out.body[p.id] = Math.min(p.max, Math.max(p.min, b[p.id])); if (Number.isFinite(b0[p.id])) n++; }
   const range = Object.fromEntries(Object.values(PANES).flat().filter(r => r[0] === 's').map(r => [r[1], r]));
   for (const k in LOOK) { const v = l?.[k], d = LOOK[k]; if (typeof v !== typeof d) continue;
@@ -117,7 +117,7 @@ addEventListener('keydown', e => { if (e.key !== 'Escape') return; const b = Obj
 {
   const note = el('div', { id: 'note', role: 'status' }), text = el('textarea', { id: 'design', 'aria-label': 'Design as text', spellcheck: false, placeholder: 'Copy puts your design here as text. To load one, paste it here.' });
   $('more').append(el('section', {}, el('h2', { textContent: 'Save or load' }), text, el('div', { className: 'pre' },
-    el('button', { id: 'copy', textContent: 'Copy', onclick: async () => { const pick = (o, d) => Object.fromEntries(Object.entries(o).filter(([k, v]) => v !== d[k]).map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(3) : v])); text.value = JSON.stringify({ v: 2, body: pick(B, DEFAULTS), look: pick(L, LOOK), ...(S.pose === 'stand' ? {} : S) }); try { await navigator.clipboard.writeText(text.value); note.textContent = 'Copied. Your last design is also remembered in this browser.'; } catch { text.select(); note.textContent = 'Select the text above and copy it.'; } } }),
+    el('button', { id: 'copy', textContent: 'Copy', onclick: async () => { const pick = (o, d) => Object.fromEntries(Object.entries(o).filter(([k, v]) => v !== d[k]).map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(3) : v])); text.value = JSON.stringify({ v: VERSION, body: pick(B, DEFAULTS), look: pick(L, LOOK), ...(S.pose === 'stand' ? {} : S) }); try { await navigator.clipboard.writeText(text.value); note.textContent = 'Copied. Your last design is also remembered in this browser.'; } catch { text.select(); note.textContent = 'Select the text above and copy it.'; } } }),
     el('button', { id: 'load', textContent: 'Load', onclick: () => { const s = read(text.value); if (s) { change(s.body, s.look, true, s); refit(); note.textContent = 'Loaded.'; } else note.textContent = 'That text is not a werewolf design. Paste the whole copied text, including the braces.'; } }), el('button', { id: 'reset', textContent: 'Start over' })), note),
     el('section', {}, el('h2', { textContent: 'Hairs drawn' }), make.quality(), make.speed()));
 }
@@ -129,7 +129,7 @@ addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLower
 $('reset').onclick = () => { change(DEFAULTS, LOOK, true, { pose: 'stand', flip: false }); refit(); };
 const pickOne = a => a[Math.floor(Math.random() * a.length)], bell = () => (Math.random() + Math.random() + Math.random()) / 1.5 - 1;
 $('rand').onclick = () => { // bell-shaped around the sculpt, so results stay believable; each tab randomises its own part
-  if (tab === 'Body' || tab === 'Face') { const s = {}; for (const p of PARAMS) s[p.id] = p.min === 0 ? Math.max(0, Math.min(1, p.def + bell() * .5)) : bell() * .95; s.belly = Math.random() < .3 ? Math.random() * .7 : 0; change(s, {}); refit(); }
+  if (tab === 'Body' || tab === 'Face') { const s = {}; for (const p of PARAMS) s[p.id] = p.min === 0 ? Math.max(0, Math.min(1, p.def + bell() * .5)) : bell() * .95; s.belly = Math.random() < .3 ? Math.random() * .7 : -Math.random(); change(s, {}); refit(); }
   else if (tab === 'Pose') change({}, {}, true, { pose: pickOne(Object.keys(POSES).filter(n => n !== 'stand' && n !== S.pose)), flip: Math.random() < .5 });
   else if (tab === 'Coat') change({}, { ...pickOne(Object.values(COATS)), pattern: pickOne(['solid', 'saddle', 'brindle', 'grizzled', 'wolf grey', 'patches']), seed: 1 + Math.floor(Math.random() * 98), scale: 1 + bell() * .5, strength: .7 + Math.random() * .3 });
   else if (tab === 'Fur') change({}, { length: 1.15 + bell() * .7, mane: 1.1 + bell() * .5, fluff: 1.05 + bell() * .5, clumping: .6 + bell() * .35, lift: .3 + bell() * .25, droop: .25 + bell() * .22, curl: Math.max(0, bell() * .6) });
@@ -180,7 +180,7 @@ async function start(data) {
   let old; try { old = localStorage.getItem(KEY); } catch {} const s = read(data?.design) || read(old); if (s) { B = s.body; L = s.look; S = { pose: s.pose, flip: s.flip }; } kept = snap(); sync(); show(wide.matches || data?.tab ? (Object.hasOwn(TABS, data?.tab) ? data.tab : 'Body') : null);
   try {
     fur = await FurRenderer.create(canvas, { onLost: m => fail(new Error(m || 'The graphics card was reset.')) });
-    try { model = await WerewolfModel.load('werewolf.bin', n => { $('mp').value = Math.min(.9, n / 5831252); $('mb').textContent = `Loading the model, ${(n / 1e6).toFixed(1)} MB of 5.8 MB.`; }); } catch (e) { e.code = 'load'; throw e; }
+    try { model = await WerewolfModel.load('werewolf.bin', n => { $('mp').value = Math.min(.9, n / 5867876); $('mb').textContent = `Loading the model, ${(n / 1e6).toFixed(1)} MB of 5.9 MB.`; }); } catch (e) { e.code = 'load'; throw e; }
     $('mb').textContent = 'Placing 640,000 hairs.'; await new Promise(r => setTimeout(r, 30));
     await fur.setMesh({ ...model.arrays, groups: model.groups }); model.set(B).setPose(S.pose, S.flip); model.version || model.update(); shapeChanged(); push();
     frame(tab === 'Face' ? 'Face' : 'Three-quarter', true); $('msg').hidden = true; new ResizeObserver(reroom).observe(canvas);

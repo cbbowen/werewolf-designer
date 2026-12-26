@@ -18,7 +18,7 @@ export const PARAMS = [
   S('shoulders', 'Shoulder width', 'Torso', 'body', 'narrow', 'broad'),
   S('chest', 'Chest', 'Torso', 'body', 'lean', 'barrel'),
   S('waist', 'Waist', 'Torso', 'body', 'cinched', 'thick'),
-  S('belly', 'Belly', 'Torso', 'body', 'flat', 'heavy', 0, 1, 0),
+  S('belly', 'Belly', 'Torso', 'body', 'flat', 'heavy'),
   S('hips', 'Hips', 'Torso', 'body', 'narrow', 'wide'),
   S('armLength', 'Arm length', 'Arms', 'body', 'short', 'long'),
   S('upperArm', 'Upper arm', 'Arms', 'body', 'lean', 'massive'),
@@ -53,9 +53,10 @@ export const PARAMS = [
   S('earBack', 'Ear direction', 'Ears', 'face', 'forward', 'pinned back'),
 ];
 // Where slider zero sits relative to the raw sculpt: heavier up top and a shorter, deeper muzzle.
-const BASE = { shoulders: -.54, chest: -.01, upperArm: .60, forearm: .55, neck: .45, hands: .40, thighs: .45, calves: .40, feet: .35, waist: .25, muzzleLength: -.34, muzzleDepth: .30, muzzleWidth: .15, jawWidth: .25 };
+const BASE = { shoulders: -.54, chest: -.01, upperArm: .60, forearm: .55, neck: .45, hands: .40, thighs: .45, calves: .40, feet: .35, waist: -.45, belly: .2875, muzzleLength: -.34, muzzleDepth: .30, muzzleWidth: .15, jawWidth: .25 };
 const REACH = { muzzleLength: 1.25, shoulders: 1.2, chest: 1.2, upperArm: 1.3, forearm: 1.3 }; // how far past the sculpt a slider end goes
-const base = (k, v) => { const b = BASE[k] || 0, e = REACH[k] || 1.15; return v < 0 ? b + v * (e + b) : b + v * (e - b); };
+const LOW = { belly: 0 }; // where the low end lies, if not as far down as up
+const base = (k, v) => { const b = BASE[k] || 0, e = REACH[k] || 1.15; return v < 0 ? b + v * (b - (LOW[k] ?? -e)) : b + v * (e - b); };
 export const DEFAULTS = Object.fromEntries(PARAMS.map(p => [p.id, p.def]));
 
 // ---------------------------------------------------------------- small math (rows of a 3x3)
@@ -92,10 +93,15 @@ const EAR = [.064, .054, -.044], EAR_UP = nrm([.46, 1, -.26]);
 const EAR_FWD = (() => { const f = nrm([.62, 0, 1]), d = f[0] * EAR_UP[0] + f[1] * EAR_UP[1] + f[2] * EAR_UP[2]; return nrm(f.map((v, k) => v - EAR_UP[k] * d)); })();
 const EAR_SIDE = [EAR_UP[1] * EAR_FWD[2] - EAR_UP[2] * EAR_FWD[1], EAR_UP[2] * EAR_FWD[0] - EAR_UP[0] * EAR_FWD[2], EAR_UP[0] * EAR_FWD[1] - EAR_UP[1] * EAR_FWD[0]];
 
-// Designs saved before version 2 measured shoulders and chest from a broader default. Same shape, new numbers.
-export function fromVersion1(body) {
-  const old = { shoulders: .45, chest: .50 }, out = { ...body };
-  for (const k in old) { const v = Number.isFinite(body[k]) ? body[k] : 0, e = REACH[k], x = old[k] + v * (v < 0 ? e + old[k] : e - old[k]), d = x - BASE[k]; out[k] = cl(Math.round(d / (d < 0 ? e + BASE[k] : e - BASE[k]) * 100) / 100, -1, 1) || 0; }
+// Designs saved by an older version measured some sliders from another default. Same shape, new numbers.
+export const VERSION = 3;
+const MOVED = [[2, { shoulders: .45, chest: .50 }], [3, { waist: .25, belly: null }]]; // the version that moved them, and where their middle was before; the belly slider once ran from flat up
+export function upgrade(body, version) {
+  const out = { ...body };
+  for (const [v, old] of MOVED) if (!(version >= v)) for (const k in old) {
+    const s = Number.isFinite(body[k]) ? body[k] : 0, e = REACH[k] || 1.15, o = old[k], x = o === null ? s * e : o + s * (s < 0 ? e + o : e - o), d = x - BASE[k];
+    out[k] = cl(Math.round(d / (d < 0 ? BASE[k] - (LOW[k] ?? -e) : e - BASE[k]) * 100) / 100, -1, 1) || 0;
+  }
   return out;
 }
 
