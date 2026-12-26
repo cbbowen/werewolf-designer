@@ -172,7 +172,7 @@ export class FurRenderer {
   #uniforms(time, quality) {
     const s = this.settings, u = this.u, c = this.camera, w = this.canvas.width, h = this.canvas.height, E = ENVIRONMENTS[s.env], b = this.bounds, f = this.accum;
     const halton = (i, b) => { let r = 0, k = 1; while (i > 0) { k /= b; r += k * (i % b); i = Math.floor(i / b); } return r; };
-    const P = persp(c.fov, w / h, .05, 40), jx = f ? halton(f, 2) - .5 : 0, jy = f ? halton(f, 3) - .5 : 0; P[8] = jx * 2 / w; P[9] = jy * 2 / h;
+    const P = persp(c.fov, w / h, .05, 40), jx = f ? halton(f, 2) - .5 : 0, jy = f ? halton(f, 3) - .5 : 0; P[8] = jx * 2 / w - (c.shift?.[0] ?? 0); P[9] = jy * 2 / h - (c.shift?.[1] ?? 0); // shift slides the picture, in half screens
     const vp = mul(P, look(c.eye, c.at)), kd = direction(s.keyAz, s.keyEl), rd = direction(s.rimAz, s.rimEl), R = b.r + .22 * s.length * Math.max(1, s.mane), L = d => mul(ortho(R, 2 * R), look(b.mid.map((v, i) => v + d[i] * R), b.mid));
     u.set(vp, 0); u.set(invert(vp), 16); u.set(L(kd), 32); u.set(L(rd), 48);
     let o = 64; const v = (...a) => { u.set(a, o); o += 4; }, ep = s.envPower, x = (a, k, w = 0) => v(a[0] * k, a[1] * k, a[2] * k, w);

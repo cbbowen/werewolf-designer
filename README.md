@@ -8,7 +8,7 @@ You need a browser with WebGPU, such as a current version of Chrome or Edge.
 
 ## Files
 
-- `index.html`, `app.js`: page, controls, camera, history, adaptive drawing
+- `index.html`, `app.js`: page, controls, camera, history, adaptive drawing. The canvas fills the window, and the camera centres the model in whatever space the controls leave free
 - `choices.js`: starting shapes, coats, surroundings and the coat, fur and light controls
 - `werewolf-model.js`, `werewolf.bin`: the sculpted mesh, and the code that applies the sliders to it
 - `pose.js`: the poses, and the code that fits a pose to any build. To add one, add an entry to `POSES`
