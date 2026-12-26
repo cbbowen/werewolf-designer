@@ -372,11 +372,11 @@ struct F { @location(0) c: vec4f, @builtin(sample_mask) m: u32 };
 
 // Skin below the fur, plus eyes, nose, claws, teeth, mouth (chosen by instance index).
 export const BODY = COMMON + MESH_IN + PATTERN + LIGHT + /* wgsl */`
-struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) col: vec3f, @location(3) bare: f32, @location(4) ao: f32, @location(5) @interpolate(flat) kind: u32, @location(6) rest: vec3f, @location(7) dark: f32 };
+struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) col: vec3f, @location(3) bare: f32, @location(4) ao: f32, @location(5) @interpolate(flat) kind: u32, @location(6) rest: vec3f, @location(7) dark: f32, @location(8) nose: f32 };
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) kind: u32) -> V {
   let f = fixed_[v]; let N = nrm[v]; var o: V;
   o.w = pos[v].xyz; o.pos = g.vp * vec4f(o.w, 1.); o.n = N.xyz; o.ao = N.w; o.kind = kind; o.rest = f.rest;
-  let c = unpack4x8unorm(f.rc); o.bare = c.w; let dk = unpack4x8unorm(f.rd); o.dark = dk.y;
+  let c = unpack4x8unorm(f.rc); o.bare = c.w; let dk = unpack4x8unorm(f.rd); o.dark = dk.y; o.nose = dk.w;
   let k = pattern(f.rest, N.xyz, unpack4x8unorm(f.ra), unpack4x8unorm(f.rb), c, dk, .5, .5);
   o.col = mix(k.root, k.mid, .4);
   return o;
@@ -388,6 +388,12 @@ fn ggx(nh: f32, a: f32) -> f32 { let d = nh * nh * (a * a - 1.) + 1.; return a *
   if (i.kind == 0u) {
     fuzz = 1. - i.bare; alb = mix(mix(vec3f(.075, .036, .033), alb, max(i.dark, step(i.bare, .3))), i.col * .3, fuzz); rough = mix(.45, .9, fuzz);
     let bump = noise(i.rest * 420.) - .5; n = safeN(n + (bump * .3) * vec3f(noise(i.rest * 300.) - .5, bump, noise(i.rest * 260.) - .5));
+    // the nose pad: its edge is a smooth line through the interpolated distance, not the mesh triangles
+    let pad = smoothstep(.47, .53, i.nose);
+    if (pad > 0.) {
+      let q = i.rest * 760.; let peb = vec3f(noise(q), noise(q + 9.), noise(q + 21.)) + .5 * vec3f(noise(q * 2.1), noise(q * 2.1 + 9.), noise(q * 2.1 + 21.)) - .75;
+      n = safeN(mix(n, safeN(i.n) + peb * .16, pad)); alb = mix(alb, vec3f(.008, .0072, .0078), pad); rough = mix(rough, .4, pad); fuzz *= 1. - pad;
+    }
   } else if (i.kind == 1u) {
     let side = sign(i.rest.x); let d = dot(n, safeN(vec3f(side * .42, .02, 1.))); let r = acos(clamp(d, -1., 1.));
     let iris = (1. - smoothstep(.7, .78, r)); let fib = .7 + .5 * noise(vec3f(atan2(n.y, n.x) * 9., r * 4., side));

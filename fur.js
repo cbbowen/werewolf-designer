@@ -221,7 +221,7 @@ export class FurRenderer {
     const p = e.beginRenderPass({ colorAttachments: [{ view: this.vMs, resolveTarget: this.vOne, loadOp: 'clear', storeOp: 'discard', clearValue: [0, 0, 0, 1] }],
       depthStencilAttachment: { view: this.vZ, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' }, timestampWrites: busy ? { querySet: this.qs, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } : undefined });
     p.setPipeline(this.pBody); p.setBindGroup(0, this.g.body); p.setIndexBuffer(this.bIdx, 'uint32');
-    for (const g of this.mesh.groups) p.drawIndexed(g.count, 1, g.start, 0, MATERIALS[g.name] ?? 0);
+    for (const g of this.mesh.groups) if (g.count) p.drawIndexed(g.count, 1, g.start, 0, MATERIALS[g.name] ?? 0);
     p.setPipeline(this.pGuard); p.setBindGroup(0, this.g.guard); p.setIndexBuffer(this.ib[1], 'uint16'); p.drawIndexed(this.ib[1].n, gB, 0, 0, g0);
     p.setPipeline(this.pUnder); p.setBindGroup(0, this.g.under); p.setIndexBuffer(this.ib[0], 'uint16'); p.drawIndexed(this.ib[0].n, uB);
     p.setPipeline(this.pStage); p.setBindGroup(0, this.g.stage); p.draw(3); p.end();

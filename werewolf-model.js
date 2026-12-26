@@ -174,7 +174,7 @@ export class WerewolfModel {
         const earIn = sst(-.006, .032, ev) * sst(.018, .004, offBlade) * sst(.010, .024, x);
         const bx = cl((x - .017) / .049, 0, 1), bc = [.017 + .049 * bx, .036 + .020 * bx, .102 - .042 * bx];
         m = {
-          mz: ramp / .85, mw: sst(.070, .150, z) * offEye, md: sst(.084, .172, z), nose: near(e, [0, .002, .2325], .020, .046),
+          mz: ramp / .85, mw: sst(.040, .165, z) * offEye, md: sst(.084, .172, z), nose: near(e, [0, .014, .234], .022, .048) * sst(-.030, -.004, y),
           bridge: sst(.082, .140, z) * sst(.220, .160, z) * sst(-.025, .012, y) * offEye,
           brow: near(e, bc, .008, .040) * sst(-.10, .02, y), cheek: near(e, [.082, -.026, .005], .020, .080) * sst(.012, .04, x),
           jaw: sst(-.012, -.075, y) * sst(-.095, .015, z) * sst(-.175, -.100, y),
@@ -242,9 +242,9 @@ export class WerewolfModel {
       const ex = rigid ? tx : X, ey = rigid ? ty : Y, ez = rigid ? tz : Z;   // where the fields are sampled
       dz += len * h.mz[j];
       dx += ex * wid * h.mw[j];
-      dy += (ey + .045) * dep * h.md[j];
+      dy += (ey + .045) * dep * (dep < 0 && ey < -.045 ? .4 : 1) * h.md[j]; // a shallow muzzle keeps most of its lower jaw
       dy += br * h.bridge[j];
-      if (h.nose[j]) { const w = h.nose[j] * ns; dx += ex * w; dy += (ey - .002) * w; dz += (ez - .226) * w * .8; }
+      if (h.nose[j]) { const w = h.nose[j] * ns; dx += ex * w; dy += (ey - .016) * w; dz += (ez - .224) * w * .8; }
       if (h.brow[j]) {
         const w = h.brow[j], out1 = bro > 0 ? bro : bro * .8;
         dy += w * (out1 * -.0015 + ba * ((ex - .040) * .30 - .0028)); dz += w * (out1 * .0125 + Math.max(0, ba) * .0025); dx += w * out1 * .0035 * sst(.01, .05, ex);
