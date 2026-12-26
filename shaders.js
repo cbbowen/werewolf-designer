@@ -1,3 +1,4 @@
+import { TABLE } from './marschner.js';
 // WGSL for the fur renderer. Everything shares the Globals block below.
 
 export const COMMON = /* wgsl */`
@@ -15,6 +16,7 @@ struct Globals {
   pat: vec4f,        // type, strength, scale, edge softness
   pat2: vec4f,       // seed, pale amount, variation, shadow extinction (m)
   range: vec4f,      // key shadow depth range (m), rim range, shadow strand width, -
+  gloss: vec4f,      // scale tilt (radians), second highlight, index shift and swing of oval hairs
 };
 
 fn hash11(n: u32) -> f32 { var x = n * 747796405u + 2891336453u; x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u; return f32((x >> 22u) ^ x) / 4294967295.0; }
@@ -289,25 +291,51 @@ fn through(p: vec3f, map: texture_depth_2d, vp: mat4x4f, range: f32, soft: f32, 
 }
 `;
 
-// Hair lobes follow Karis 2016 (R, TT, TRT) with an added wrap term for scattering inside fur.
+// Hair shading after Marschner et al. 2003: each hair is a rough glass cylinder covered in tilted scales.
+//   R    reflects off the surface: the first highlight, in the colour of the lamp
+//   TT   passes straight through: the glow of a backlit edge
+//   TRT  bounces off the inside of the far wall: the second highlight, in the colour of the hair
+// The scales tilt toward the tip, which slides R toward the root and TRT toward the tip, so the two part.
+// Around the hair, TT and TRT come from the table in marschner.js. A wrap term adds scattering inside the fur.
 const HAIR = /* wgsl */`
+@group(0) @binding(10) var scatterMap: texture_2d<f32>;
+@group(0) @binding(11) var scatterSmp: sampler;
 fn gauss(b: f32, x: f32) -> f32 { return exp(-.5 * x * x / (b * b)) / (2.5066 * b); }
 fn fres(c: f32) -> f32 { let f = 1. - clamp(c, 0., 1.); let f2 = f * f; return .0465 + .9535 * f2 * f2 * f; }
-fn hairLobes(L: vec3f, V: vec3f, T: vec3f, col: vec3f, rough: f32, back: f32) -> vec3f {
-  let sl = clamp(dot(T, L), -1., 1.); let sv = clamp(dot(T, V), -1., 1.); let vl = dot(V, L);
-  let cd = max(cos(.5 * abs(asin(sv) - asin(sl))), .1);
-  let Lp = L - sl * T; let Vp = V - sv * T;
-  let cphi = dot(Lp, Vp) / sqrt(dot(Lp, Lp) * dot(Vp, Vp) + 1e-4);
-  let ch = sqrt(clamp(.5 + .5 * cphi, 0., 1.));
-  let b = rough * rough; let s = sl + sv;
-  var o = vec3f(gauss(b, s + .07 * ch) * .25 * ch * fres(sqrt(clamp(.5 + .5 * vl, 0., 1.))) * g.hair.y);
-  let a = 1. / (1.19 / cd + .36 * cd); let h = ch * (1. + a * (.6 - .8 * cphi));
-  let f = 1. - fres(cd * sqrt(clamp(1. - h * h, 0., 1.)));
-  o += gauss(b * .5 + .08, s - .035) * exp(-3.65 * cphi - 3.98) * f * f * pow(col, vec3f(.5 * sqrt(max(1. - h * h * a * a, 0.)) / cd)) * back;
-  let f3 = fres(cd * .5); let g3 = 1. - f3;
-  o += gauss(b * 2., s - .14) * exp(17. * cphi - 16.78) * g3 * g3 * f3 * pow(col, vec3f(.8 / cd)) * g.hair.y;
-  return o;
+// x: angle around the hair, y: effective refraction index. Half a texel in from each edge.
+fn around(phi: f32, index: f32) -> vec4f {
+  let uv = vec2f(phi / 3.14159, (index - ${TABLE.low.toFixed(3)}) / ${(TABLE.high - TABLE.low).toFixed(3)});
+  return textureSampleLevel(scatterMap, scatterSmp, (clamp(uv, vec2f(0.), vec2f(1.)) * (vec2f(${TABLE.width}., ${TABLE.height}.) - 1.) + .5) / vec2f(${TABLE.width}., ${TABLE.height}.), 0.);
 }
+struct Fibre { T: vec3f, V: vec3f, Vp: vec3f, sv: f32, av: f32, axis: vec3f, sigma: vec3f, rough: f32 };
+// What stays the same for every lamp. roll turns the hair's oval cross-section about its own axis.
+fn fibre(V: vec3f, T: vec3f, n: vec3f, col: vec3f, rough: f32, roll: f32) -> Fibre {
+  var f: Fibre; f.T = T; f.V = V; f.sv = clamp(dot(T, V), -1., 1.); f.av = asin(f.sv); f.Vp = safeN(V - f.sv * T);
+  let a = safeN(cross(T, n)); f.axis = a * cos(roll) + cross(T, a) * sin(roll);
+  f.sigma = -log(col) * .125; f.rough = rough; return f;
+}
+fn hairLobes(f: Fibre, L: vec3f, back: f32) -> vec3f {
+  let sl = clamp(dot(f.T, L), -1., 1.); let al = asin(sl);
+  let cd = max(cos(.5 * (f.av - al)), .2);               // cosine of the difference angle
+  let Lp = safeN(L - sl * f.T); let cphi = clamp(dot(Lp, f.Vp), -1., 1.); let phi = acos(cphi);
+  let s = f.av + al;                                      // twice the half angle; positive leans toward the tip
+  let b = f.rough * f.rough; let tilt = g.gloss.x * 2.;   // widths and shifts below are doubled to match s
+  // R, TT and TRT shift by -1, +1/2 and +3/2 tilts, and are 1, 1/2 and 2 widths wide (table 1 of the paper)
+  let mR = gauss(b, s + tilt); let mTT = gauss(b * .5 + .08, s - tilt * .5); let mTRT = gauss(b * 2., s - tilt * 1.5);
+  let index = sqrt(1.55 * 1.55 - 1. + cd * cd) / cd;      // Bravais index: 1.55 seen from a slant
+  let ch = sqrt(.5 + .5 * cphi);
+  var o = vec3f(mR * .25 * ch * fres(sqrt(clamp(.5 + .5 * dot(f.V, L), 0., 1.))) * g.hair.y);
+  let tt = around(phi, index);
+  o += mTT * tt.x * exp(-f.sigma * tt.z) * back;
+  // an oval hair acts like one whose index changes as it turns, which moves the glints from hair to hair
+  let h = dot(safeN(Lp + f.Vp + f.axis * 1e-4), f.axis); let c2 = 2. * h * h - 1.;
+  let trt = around(phi, index + g.gloss.z + g.gloss.w * c2);
+  o += mTRT * trt.y * exp(-f.sigma * trt.w) * g.hair.y * g.gloss.y;
+  return o / cd;
+}
+// Light that has wandered between many hairs. The paper models one hair only, so this is added on top, and kept
+// low enough that the two highlights read. Lamp strengths leave out pi here, so the lobes above are multiplied by it.
+const SOFT = .68;
 fn hairScatter(L: vec3f, V: vec3f, T: vec3f, n: vec3f, col: vec3f, tr: f32) -> vec3f {
   let sl = dot(T, L); let kaj = sqrt(max(1. - sl * sl, 0.));
   let fk = safeN(mix(safeN(V - T * dot(T, V)), n, .62));
@@ -355,11 +383,12 @@ struct F { @location(0) c: vec4f, @builtin(sample_mask) m: u32 };
   }
   let col = max(i.col, vec3f(.003)); let lit = clamp(i.lit, vec4f(0.), vec4f(1.)); let occ = lit.z; let rough = g.hair.x;
   let deep = mix(.8, .38, clamp(dot(col, vec3f(.33)) * 1.6, 0., 1.)); // pale fur lets more light wander inside
+  let fib = fibre(V, T, n, col, rough, hash11(i.seed * 7u + 5u) * 6.2832);
   var c = vec3f(0.);
   { let tr = lit.x; let L = g.keyDir.xyz;
-    c += g.keyCol.rgb * (hairLobes(L, V, T, col, rough, g.hair.z) * tr * mix(.5, 1., occ) * 1.6 + hairScatter(L, V, T, n, col, tr) * pow(tr, deep) * mix(.45, 1., lit.w)); }
+    c += g.keyCol.rgb * (hairLobes(fib, L, g.hair.z) * tr * mix(.5, 1., occ) * 3.14159 + SOFT * hairScatter(L, V, T, n, col, tr) * pow(tr, deep) * mix(.45, 1., lit.w)); }
   { let tr = lit.y; let L = g.rimDir.xyz;
-    c += g.rimCol.rgb * (hairLobes(L, V, T, col, rough, g.hair.z * 1.5) * tr * 1.6 + hairScatter(L, V, T, n, col, tr) * pow(tr, deep) * mix(.35, .8, lit.w)); }
+    c += g.rimCol.rgb * (hairLobes(fib, L, g.hair.z * 1.5) * tr * 3.14159 * .6 + SOFT * hairScatter(L, V, T, n, col, tr) * pow(tr, deep) * mix(.35, .8, lit.w)); }
   let Nf = safeN(V - T * dot(T, V)); let N = safeN(mix(Nf, n, .65));
   let sky = env(N, 1.);
   c += sky * col * pow(vec3f(occ), mix(vec3f(1.25), vec3f(.75), col));
