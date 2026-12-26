@@ -3,6 +3,7 @@ import fs from 'fs'; import { WerewolfModel, PARAMS, DEFAULTS, POSES } from '../
 const b = fs.readFileSync(new URL('../werewolf.bin', import.meta.url)), m = new WerewolfModel(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)), n = m.vertexCount, R = m.arrays, F = R.index, skin = m.groups[0].count;
 const own = (i, set) => { let w = 0; for (let k = i * 6; k < i * 6 + 6; k++) if (set.includes(m._bi[k])) w += m._bw[k]; return w > 200; }, pick = set => { const o = []; for (let i = 0; i < n; i++) if (own(i, set)) o.push(i); return o; };
 const feet = [pick([16]), pick([24])], hands = [pick([12]), pick([20])], tail = pick([6, 7, 8]), low = l => Math.min(...[l].flat().reduce((a, i) => (R.position[i * 4 + 1] < a[0] ? [R.position[i * 4 + 1]] : a), [9]));
+const other = process.argv[3]; if (other) { const o = fs.readFileSync(new URL('../' + other, import.meta.url)); m.setBase(m.readBase(o.buffer.slice(o.byteOffset, o.byteOffset + o.length))); } // node tests/poses.mjs 12 bodybuilder.bin
 let s = 11; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647, builds = [{}]; for (let k = 0; k < (+process.argv[2] || 12); k++) builds.push(Object.fromEntries(PARAMS.filter(p => p.tab === 'body').map(p => [p.id, rnd() < .5 ? p.min : p.max])));
 let bad = 0; const cm = v => (v * 100).toFixed(0).padStart(4);
 for (const name in POSES) {

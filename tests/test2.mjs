@@ -1,5 +1,6 @@
 import fs from 'fs';import {WerewolfModel,PARAMS,DEFAULTS,toHead} from '../werewolf-model.js';
 const b=fs.readFileSync(new URL('../werewolf.bin',import.meta.url));let t=performance.now();const m=new WerewolfModel(b.buffer.slice(b.byteOffset,b.byteOffset+b.length));console.log('load ms',(performance.now()-t).toFixed(0));
+if(process.argv[3]){const o=fs.readFileSync(new URL('../'+process.argv[3],import.meta.url));m.setBase(m.readBase(o.buffer.slice(o.byteOffset,o.byteOffset+o.length)));} // node tests/test2.mjs 60 bodybuilder.bin
 const F=m.arrays.index,n=m.vertexCount,skin=m.groups[0].count;
 const areaN=P=>{const o=new Float32Array(F.length);for(let t=0;t<F.length;t+=3){const a=F[t]*4,b=F[t+1]*4,c=F[t+2]*4;const u=[0,1,2].map(k=>P[b+k]-P[a+k]),v=[0,1,2].map(k=>P[c+k]-P[a+k]);o[t]=u[1]*v[2]-u[2]*v[1];o[t+1]=u[2]*v[0]-u[0]*v[2];o[t+2]=u[0]*v[1]-u[1]*v[0];}return o;};
 const tris=skin+m.groups[2].count;

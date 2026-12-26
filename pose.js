@@ -195,11 +195,12 @@ export function bakeFingers(rest, count, isHand) {
   }
   return Float32Array.from(out);
 }
-export function curlFingers(F, Q, grip) {
+// at, size: where this base model's wrist is and how large its hand is against the sculpted one
+export function curlFingers(F, Q, grip, at = W, size = 1) {
   for (let n = 0; n < F.length; n += 6) {
-    const i = F[n] * 3, f = F[n + 1], s = F[n + 2], g = grip[s < 0 ? 1 : 0], o = f === 4 ? 4 : 0, c = CHAINS[f]; let x = Q[i] * s, y = Q[i + 1], z = Q[i + 2];
+    const i = F[n] * 3, f = F[n + 1], s = F[n + 2], g = grip[s < 0 ? 1 : 0], o = f === 4 ? 4 : 0, c = CHAINS[f]; let x = (Q[i] * s - at[0]) / size + W[0], y = (Q[i + 1] - at[1]) / size + W[1], z = (Q[i + 2] - at[2]) / size + W[2];
     for (let k = 2; k >= 0; k--) { const a = -g[o + k] * F[n + 3 + k]; if (a) { const px = c[k][0], py = c[k][1], C = cos(a), S = sin(a), dx = x - px, dy = y - py; x = px + C * dx - S * dy; y = py + S * dx + C * dy; } }
     const a = -g[o + 3] * FAN[f] * F[n + 3]; if (a) { const py = c[0][1], pz = c[0][2], C = cos(a), S = sin(a), dy = y - py, dz = z - pz; y = py + C * dy - S * dz; z = pz + S * dy + C * dz; }
-    Q[i] = x * s; Q[i + 1] = y; Q[i + 2] = z;
+    Q[i] = ((x - W[0]) * size + at[0]) * s; Q[i + 1] = (y - W[1]) * size + at[1]; Q[i + 2] = (z - W[2]) * size + at[2];
   }
 }

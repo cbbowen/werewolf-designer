@@ -11,10 +11,17 @@ You need a browser with WebGPU, such as a current version of Chrome or Edge.
 - `index.html`, `app.js`: page, controls, camera, history, adaptive drawing. The canvas fills the window, and the camera centres the model in whatever space the controls leave free
 - `choices.js`: starting shapes, coats, surroundings and the coat, fur and light controls
 - `werewolf-model.js`, `werewolf.bin`: the sculpted mesh, and the code that applies the sliders to it
+- `bodybuilder.bin`: another base model (see below)
 - `pose.js`: the poses, and the code that fits a pose to any build. To add one, add an entry to `POSES`
 - `fur.js`, `shaders.js`: the WebGPU fur renderer
 
-A design is saved in the browser as `{ body: {...}, look: {...}, pose, flip }`, holding only values that differ from the defaults.
+A design is saved in the browser as `{ body: {...}, look: {...}, base, pose, flip }`, holding only values that differ from the defaults.
+
+## Base models
+
+Every base model uses the vertices, skin weights, regions and fur of `werewolf.bin`, moved to other places. That is why the sliders, poses and coats work on all of them. A base model file is small: a JSON header (length first, as a 32-bit number), then three 16-bit numbers per vertex that run from `lo` to `hi`. The header also holds the `joints`, the size of the `hand` and `tail` against the original, and where the `middle` and `low` end of a slider lie if not at the sculpt.
+
+`tools/fit` makes one from a scan or a generated mesh in any pose. It puts the original's skeleton in the pose of the mesh, wraps the skin onto the mesh, takes it back out of the pose, and evens out left and right. What the mesh lacks stays as in the original, scaled to match. The joint positions, landmarks and parts to leave out are set by hand for each mesh, so expect to edit them. To list a new model in the page, add it to `BASES` in `choices.js`.
 
 ## Running it locally
 
@@ -28,7 +35,7 @@ then go to http://localhost:8123/.
 
 ## Tests
 
-`node tests/test2.mjs` checks the mesh over the slider ranges, and `node tests/poses.mjs` checks every pose on random builds. Both need only Node. The others need [Playwright](https://playwright.dev/) and the server above. They open `http://localhost:8123/`, or the address in `BASE_URL`.
+`node tests/test2.mjs` checks the mesh over the slider ranges, and `node tests/poses.mjs` checks every pose on random builds. Both need only Node, and take a number of builds and a base model file, such as `node tests/poses.mjs 12 bodybuilder.bin`. The others need [Playwright](https://playwright.dev/) and the server above. They open `http://localhost:8123/`, or the address in `BASE_URL`.
 
 - `tests/ui2.mjs`: every control, undo, saving and loading
 - `tests/nogpu2.mjs`: the messages shown without WebGPU

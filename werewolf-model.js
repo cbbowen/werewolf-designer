@@ -57,7 +57,7 @@ export const PARAMS = [
 const BASE = { shoulders: -.54, chest: -.01, upperArm: .60, forearm: .55, neck: .45, hands: .40, thighs: .45, calves: .40, feet: .35, waist: -.45, belly: .2875, muzzleLength: -.34, muzzleDepth: .30, muzzleWidth: .15, jawWidth: .25 };
 const REACH = { muzzleLength: 1.25, shoulders: 1.2, chest: 1.2, upperArm: 1.3, forearm: 1.3 }; // how far past the sculpt a slider end goes
 const LOW = { belly: 0 }; // where the low end lies, if not as far down as up
-const base = (k, v) => { const b = BASE[k] || 0, e = REACH[k] || 1.15; return v < 0 ? b + v * (b - (LOW[k] ?? -e)) : b + v * (e - b); };
+const base = (k, v, mid = BASE, low = LOW) => { const b = mid[k] || 0, e = REACH[k] || 1.15; return v < 0 ? b + v * (b - (low[k] ?? -e)) : b + v * (e - b); };
 export const DEFAULTS = Object.fromEntries(PARAMS.map(p => [p.id, p.def]));
 
 // ---------------------------------------------------------------- small math (rows of a 3x3)
@@ -135,8 +135,17 @@ export class WerewolfModel {
     const bn = i => { let w = 0; for (let k = i * 6; k < i * 6 + 6; k++) if (raw.bones[k] === 12 || raw.bones[k] === 20) w += raw.weights[k]; return w > 60; }; this._fingers = bakeFingers(A.rest, n, bn);
     const on = (...b) => { const o = []; for (let i = 0; i < n; i++) { let w = 0; for (let k = i * 6; k < i * 6 + 6; k++) if (b.includes(raw.bones[k])) w += raw.weights[k]; if (w > 200) o.push(i); } return Uint32Array.from(o); };
     this._soles = on(16, 24).filter(i => !raw.part[i]); this._palms = [on(12), on(20)]; this._by = Array.from({ length: 25 }, () => []); for (let i = 0; i < n; i++) if (!raw.part[i] || raw.bones[i * 6] >= 9) this._by[raw.bones[i * 6]].push(i); // vertices by the bone that moves them most
-    this._bakeHead(); this._bakeGroom(raw.groom); this.update();
+    this._bakeHead(); this._bakeGroom(raw.groom); this._canon = A.rest; this._own = { rest: A.rest, joints: JOINT, hand: 1, tail: 1, middle: BASE, low: LOW }; this.base = this._own; this.update();
   }
+
+  /** Read another base model: the same vertices in other places, with its own joints (see README.md). */
+  readBase(buffer) {
+    const l = new DataView(buffer).getUint32(0, true), H = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, l))), n = this.vertexCount; if (H.format !== 'werewolf-shape' || H.vertexCount !== n) throw new Error('That base model does not fit this version of the designer');
+    const q = new Uint16Array(buffer, 4 + l, n * 3), rest = new Float32Array(n * 4); for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) rest[i * 4 + k] = H.lo[k] + q[i * 3 + k] / 65535 * (H.hi[k] - H.lo[k]);
+    return { rest, joints: H.joints, hand: H.hand, tail: H.tail, middle: H.middle, low: H.low };
+  }
+  /** Switch to a base model from readBase, or back to the sculpted one with null. arrays.rest changes too, so give the renderer the mesh again. */
+  setBase(b) { b ??= this._own; if (b === this.base) return this; this.base = b; this.arrays.rest = b.rest; this._dirty = true; return this; }
 
   /** Merge slider values. Unknown keys are ignored and values are clamped to each slider's range. */
   set(values) { for (const p of PARAMS) if (p.id in values && Number.isFinite(+values[p.id])) { const v = cl(+values[p.id], p.min, p.max); if (v !== this.params[p.id]) { this.params[p.id] = v; this._dirty = true; } } return this; }
@@ -230,7 +239,7 @@ export class WerewolfModel {
   }
 
   _face(P) {
-    const h = this._h, out = this._morphed, p = this._eff, O = HEAD_O;
+    const h = this._h, out = this._morphed, p = this._eff, O = HEAD_O, R = this.arrays.rest, K = this._canon;
     const len = p.muzzleLength * (p.muzzleLength < 0 ? .062 : .070), wid = p.muzzleWidth * (p.muzzleWidth < 0 ? .34 : .48), dep = p.muzzleDepth * (p.muzzleDepth < 0 ? .28 : .32), br = p.bridge * .012;
     const ns = p.nose * (p.nose < 0 ? .30 : .34), bro = p.brow, ba = p.browAngle, ch = p.cheeks * (p.cheeks < 0 ? .013 : .024), jw = p.jawWidth;
     const es = p.eyeSize * (p.eyeSize < 0 ? .26 : .30), ew = p.eyeSpacing * (p.eyeSpacing < 0 ? .0085 : .0125), et = p.eyeSlant * .30, eo = p.eyeOpen * (p.eyeOpen < 0 ? .52 : .18);
@@ -277,13 +286,14 @@ export class WerewolfModel {
         dx += (c[0] - ax) * w; dy += (c[1] - ay) * w; dz += (c[2] - az) * w;
       }
       X = (X + dx) * h.sx[j] * HEAD_S; Y = (Y + dy) * HEAD_S; Z = (Z + dz) * HEAD_S;
-      const i = h.idx[j] * 3; out[i] = X; out[i + 1] = O[1] + Y * HC - Z * HN; out[i + 2] = O[2] + Y * HN + Z * HC;
+      const v = h.idx[j], i = v * 3, o = v * 4; // the sliders work on the sculpted head; another base model takes over how far they moved each point
+      out[i] = X + R[o] - K[o]; out[i + 1] = O[1] + Y * HC - Z * HN + R[o + 1] - K[o + 1]; out[i + 2] = O[2] + Y * HN + Z * HC + R[o + 2] - K[o + 2];
     }
   }
 
   // bone transforms: p' = D * (p - J) + J'
   _pose() {
-    const p = this._eff, B = {}, hu = p.hunch, big = v => Math.max(0, v);
+    const p = this._eff, JOINT = this.base.joints, B = {}, hu = p.hunch, big = v => Math.max(0, v);
     const chx = sc(p.chest, .20, .22), chz = sc(p.chest, .30, .34), shx = sc(p.shoulders, .30, .34), wa = sc(p.waist, .24, .30), hi = sc(p.hips, .22, .26);
     const ua = sc(p.upperArm, .42, .42), fa = sc(p.forearm, .40, .45), th = sc(p.thighs, .34, .28), ca = sc(p.calves, .34, .36), nk = sc(p.neck, .30, .24);
     const al = sc(p.armLength, .24, .24), ll = sc(p.legLength, .26, .24), hs = sc(p.headSize, .24, .26);
@@ -322,15 +332,15 @@ export class WerewolfModel {
   /** Recompute position, normal and groom if any slider changed. Returns true when it did work. */
   update() {
     if (!this._dirty) return false; this._dirty = false;
-    const { rest: R, position: P, normal: N, groom: G, index: F } = this.arrays, n = this.vertexCount, Q = this._morphed, p = this._eff; for (const k in this.params) p[k] = base(k, this.params[k]);
+    const { rest: R, position: P, normal: N, groom: G, index: F } = this.arrays, n = this.vertexCount, Q = this._morphed, p = this._eff; for (const k in this.params) p[k] = base(k, this.params[k], this.base.middle, this.base.low);
     const aim = this.pose === 'stand' ? REST : POSES[this.pose], mj = this._from.jaw + ((aim.jaw || 0) - this._from.jaw) * this._mix, ml = this._from.lids + ((aim.lids || 0) - this._from.lids) * this._mix; p.jawOpen = Math.max(p.jawOpen, mj); p.eyeOpen = Math.max(-1.15, p.eyeOpen + ml);
     for (let i = 0; i < n; i++) { Q[i * 3] = R[i * 4]; Q[i * 3 + 1] = R[i * 4 + 1]; Q[i * 3 + 2] = R[i * 4 + 2]; }
     if (p.belly) for (let k = 0, b = this._belly; k < b.length; k += 4) for (let c = 0; c < 3; c++) Q[b[k] * 3 + c] += b[k + 1 + c] * p.belly;
     this._face();
     // claws grow from their root
-    const cg = p.claws * (p.claws < 0 ? .55 : .9); if (cg) { const t = this.header.partTags, g = this.header.partGroups, pt = this.part; for (let i = 0; i < n; i++) if (pt[i] && g[pt[i]] === 3) { const c = t[pt[i]]; for (let k = 0; k < 3; k++) Q[i * 3 + k] = c[k] + (Q[i * 3 + k] - c[k]) * (1 + cg); } }
+    const cg = p.claws * (p.claws < 0 ? .55 : .9); if (cg) { const t = this.header.partTags, g = this.header.partGroups, pt = this.part; for (let i = 0; i < n; i++) if (pt[i] && g[pt[i]] === 3) { const c = t[pt[i]]; for (let k = 0; k < 3; k++) Q[i * 3 + k] += (this._canon[i * 4 + k] - c[k]) * cg * this.base.hand; } }
     const still = this.pose === 'stand' && this._mix >= 1, M = this._pose(), bi = this._bi, bw = this._bw; let lo = 1e9, hiY = -1e9;
-    if (!still) { const a = this._from.grip, b = aim === REST ? REST.grip : solve.grips(this.pose, this.flipped), t = this._mix; curlFingers(this._fingers, Q, a.map((g, i) => g.map((v, k) => v + (b[i][k] - v) * t))); }
+    if (!still) { const a = this._from.grip, b = aim === REST ? REST.grip : solve.grips(this.pose, this.flipped), t = this._mix; curlFingers(this._fingers, Q, a.map((g, i) => g.map((v, k) => v + (b[i][k] - v) * t)), this.base.joints.hand, this.base.hand); }
     for (let i = 0; i < n; i++) {
       const x = Q[i * 3], y = Q[i * 3 + 1], z = Q[i * 3 + 2]; let X = 0, Y = 0, Z = 0;
       for (let k = i * 6, e = k + 6; k < e; k++) { const w = bw[k]; if (!w) break; const m = bi[k] * 12; X += w * (M[m] * x + M[m + 1] * y + M[m + 2] * z + M[m + 3]); Y += w * (M[m + 4] * x + M[m + 5] * y + M[m + 6] * z + M[m + 7]); Z += w * (M[m + 8] * x + M[m + 9] * y + M[m + 10] * z + M[m + 11]); }
@@ -357,7 +367,7 @@ export class WerewolfModel {
   // second pass: turn the finished body into the pose. Dual quaternions keep shoulders and elbows from collapsing.
   _place(P, floor, still) {
     const B = this._B, J = ORDER.map(b => B[b].J).concat(ORDER.slice(9).map(b => [-B[b].J[0], B[b].J[1], B[b].J[2]])); this._floor = floor; this._now = REST;
-    const v = [0, 0, 0], R = this.arrays.rest, hd = sc(this._eff.hands, .34, .36), hand = { q: quatOf(B.hand.D.map(v => v / hd)), scale: hd };
+    const v = [0, 0, 0], R = this._canon, hd = sc(this._eff.hands, .34, .36), hand = { q: quatOf(B.hand.D.map(v => v / hd)), scale: hd * this.base.hand };
     const near = this._near ??= {}, probe = p => { let b = 9, k = near[p] ?? 0; if (!(p in near)) for (let i = 0; i < this.vertexCount; i++) { const d = Math.hypot(R[i * 4] - p[0], R[i * 4 + 1] - p[1], R[i * 4 + 2] - p[2]); if (d < b) { b = d; near[p] = k = i; } } return [P[k * 4], P[k * 4 + 1], P[k * 4 + 2]]; };
     const on = { J, floor, hand, spread: this._spread, probe }; let goal = solve(this.pose, this.flipped, on);
     if (still && goal === REST) { this.joints = J; this._look = null; return; }
@@ -365,7 +375,7 @@ export class WerewolfModel {
       const { D } = bones(goal, J), L = on.lift || [0, 0]; on.lift = this._palms.map((l, s) => { let y = 9; for (const i of l) { this._turn(D, P, i, v); if (v[1] < y) y = v[1]; } return L[s] + floor - .01 - y; }); goal = solve(this.pose, this.flipped, on);
     }
     const P0 = POSES[this.pose]; if (P0.rest) { // settle onto the ground: the resting parts, legs, elbows and hands each by their lowest skin
-      on.sink = floor + (P0.high || .22) * (J[0][1] - floor) / 1.05 - J[0][1]; on.tailR = .075 * sc(this._eff.tailBulk, .60, .70); on.arch = 0; on.legLift = [0, 0]; on.propLift = [0, 0]; on.lift = [0, 0]; const f = this.flipped, side = k => { const o = [P0[k]?.left || P0.left || P0.arms, P0[k]?.right || P0.right || P0.arms]; return f ? o.reverse() : o; }, arms = side('arms'), legs = side('legs');
+      on.sink = floor + (P0.high || .22) * (J[0][1] - floor) / 1.05 - J[0][1]; on.tailR = .075 * this.base.tail * sc(this._eff.tailBulk, .60, .70); on.arch = 0; on.legLift = [0, 0]; on.propLift = [0, 0]; on.lift = [0, 0]; const f = this.flipped, side = k => { const o = [P0[k]?.left || P0.left || P0.arms, P0[k]?.right || P0.right || P0.arms]; return f ? o.reverse() : o; }, arms = side('arms'), legs = side('legs');
       const swap = b => f && b >= 9 ? b < 17 ? b + 8 : b - 8 : b, rest = P0.rest.map(swap), low = (D, ...b) => { let y = 9; for (const k of b) for (const i of this._by[k]) { this._turn(D, P, i, v); if (v[1] < y) y = v[1]; } return y; };
       for (let n = 0; n < 9; n++) {
         goal = solve(this.pose, this.flipped, on); const { D } = bones(goal, J); on.sink += floor - .025 - low(D, ...rest); if (arms.some(a => a.prop)) on.arch = Math.min(0, on.arch - 1.2 * (floor - .03 - low(D, 2, 9, 17))); // a deep chest or broad shoulder arches the back clear of the ground
