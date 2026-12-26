@@ -36,6 +36,14 @@ Each hair is shaded after Marschner et al. 2003, *Light Scattering from Human Ha
 
 Light scattered between many hairs is not part of that model. It is a simple added term, `SOFT` in `shaders.js`.
 
+## Fur layers
+
+The fur combines three things, all in `shaders.js` and driven from `fur.js`:
+
+- Undercoat (`DOWN`): 3 to 7 see-through copies of the skin, each a little higher and leaning with the fur, cut by fine noise fixed to the skin. It reads as dense down and hides the skin between strands. The number of layers follows the quality step and the camera distance
+- Strands (`STRAND`): each is a ribbon that carries five separate hairs with their own width, length, lean and tone. `FINE` sets the number, and must match in both files
+- Choosing what to draw (`CULL`): when the camera or fur changes, a compute pass lists the strands that are in the picture and not behind the body. Far away it keeps fewer and draws them wider (`share`)
+
 ## Running it locally
 
 There is no build step. Serve this folder over http and open it:

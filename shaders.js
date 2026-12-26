@@ -50,6 +50,10 @@ fn env(d: vec3f, rough: f32) -> vec3f {
     + g.envGlow.rgb * exp((dot(d, g.envDir.xyz) - 1.) * k) * mix(1., .35, rough);
 }
 // HDR values are squeezed before MSAA resolve and expanded in the final pass, which keeps bright hairs smooth.
+// Strands: how wide a ribbon is, and the share of them worth drawing at a distance. Below about a pixel wide,
+// fewer and wider ribbons look the same, so distant fur costs less.
+const RIBBON = .0027;
+fn share(dist: f32) -> f32 { return clamp(RIBBON * g.fur2.x / (dist * g.cam.w * 1.1), .45, 1.); }
 fn squeeze(c0: vec3f) -> vec3f {
   // Drop NaN and infinity by their bits (compilers may drop float checks): one bad pixel would stick in the frame blend.
   let bad = (bitcast<vec3u>(c0) & vec3u(0x7f800000u)) == vec3u(0x7f800000u);
@@ -222,6 +226,12 @@ fn bend(r: Root, len: f32, r1: f32, r2: f32, spread: f32) -> Curve {
   strandsOut[o + 2u] = vec4u(bitcast<vec3u>(pt), packc(ct * tone));
   strandsOut[o + 3u] = vec4u(octE(r.n), pack4x8unorm(vec4f(r.ao, relH, r1, select(.0, 1., guard))), bitcast<u32>(len), bitcast<u32>(wid));
 }
+// Coat colour at every vertex, for the undercoat layers.
+@compute @workgroup_size(64) fn skinPass(@builtin(global_invocation_id) id: vec3u) {
+  let v = id.x; if (v >= arrayLength(&fixed_)) { return; }
+  let f = fixed_[v]; let k = pattern(f.rest, nrm[v].xyz, unpack4x8unorm(f.ra), unpack4x8unorm(f.rb), unpack4x8unorm(f.rc), unpack4x8unorm(f.rd), .5, .5);
+  strandsOut[v] = vec4u(packc(k.root), packc(k.mid), 0u, 0u);
+}
 fn q0(r: Root) -> f32 { return max(r.len / max(g.fur.x, .2), .002); }
 fn packc(c: vec3f) -> u32 { return pack4x8unorm(vec4f(sqrt(clamp(c, vec3f(0.), vec3f(1.))), 1.)); }
 `;
@@ -382,12 +392,12 @@ fn hidden(p: vec3f, slack: f32) -> bool {
   let id = gid.x + gid.y * nw.x * 64u; if (id * 4u >= arrayLength(&strands)) { return; }
   let guard = id >= GUARD_START; let rank = select(id, id - GUARD_START, guard);
   if (f32(rank) >= select(g.view.z, g.view.w, guard)) { return; }
-  let len = bitcast<f32>(strands[id * 4u + 3u].z); if (len < .0005) { return; }
-  let a = bitcast<vec3f>(strands[id * 4u].xyz); let m = bitcast<vec3f>(strands[id * 4u + 1u].xyz); let t = bitcast<vec3f>(strands[id * 4u + 2u].xyz);
+  let len = bitcast<f32>(strands[id * 4u + 3u].z); let a = bitcast<vec3f>(strands[id * 4u].xyz);
+  if (len < .0005 || hash11(id * 5u + 3u) > share(length(g.cam.xyz - a))) { return; } let m = bitcast<vec3f>(strands[id * 4u + 1u].xyz); let t = bitcast<vec3f>(strands[id * 4u + 2u].xyz);
   // wind and curl move the tip, so everything gets a margin that grows with them
-  let loose = len * (.15 + .5 * g.fur.w * .3 + g.frame.y * .8) + .004;
+  let loose = len * (.15 + .15 * g.fur.w + g.frame.y * .8) + .004;
   let mid = (a + t) * .5; let q = g.vp * vec4f(mid, 1.); let reach = (length(t - a) * .5 + loose) * g.view.xy;
-  if (q.w < -len || any(abs(q.xy + vec2f(0.)) > vec2f(q.w) + reach)) { return; }
+  if (q.w < -len || any(abs(q.xy) > vec2f(q.w) + reach)) { return; }
   if (hidden(a, .012) && hidden(m, loose) && hidden(t, loose)) { return; }
   let s = u32(guard); let at = atomicAdd(&args[s].count, 1u); seen[select(0u, GUARD_START, guard) + at] = id;
 }
@@ -438,7 +448,7 @@ struct V { @builtin(position) pos: vec4f, @location(0) @interpolate(perspective,
   let q = point(vid, id);
   let toCam = g.cam.xyz - q.p; let dist = length(toCam); let view = toCam / dist;
   let taper = mix(.55, 1., smoothstep(0., .3, q.t)) * (1. - .55 * q.t * q.t);
-  let w = .0027 * q.wid * g.fur2.x * g.hair.w * taper;
+  let w = RIBBON * q.wid * g.fur2.x * g.hair.w * taper / share(dist);
   let px = dist * g.cam.w * .75; let ww = max(w, px);
   o.cov = min(w / px, 1.); o.at = vec2f(q.side, q.t);
   o.w = q.p + safeN(cross(q.T, view)) * q.side * ww * .5;
@@ -483,16 +493,17 @@ struct F { @location(0) c: vec4f, @builtin(sample_mask) m: u32 };
 
 // The undercoat: a stack of see-through copies of the skin, each a little higher and leaning with the fur. Fine columns of
 // noise, fixed to the skin, line up from layer to layer and read as dense down between the strands.
-export const DOWN = COMMON + MESH_IN + PATTERN + LIGHT + HAIR + LIT + /* wgsl */`
+export const DOWN = COMMON + MESH_IN + LIGHT + HAIR + LIT + /* wgsl */`
+@group(0) @binding(5) var<storage, read> coat: array<vec4u>;
 struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) T: vec3f, @location(2) n: vec3f, @location(3) col: vec3f, @location(4) lit: vec4f, @location(5) rest: vec3f, @location(6) high: f32, @location(7) bare: f32 };
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) layer: u32) -> V {
-  let f = fixed_[v]; let N = nrm[v]; let q = grm[v]; let ra = unpack4x8unorm(f.ra); let rc = unpack4x8unorm(f.rc); let rd = unpack4x8unorm(f.rd); var o: V;
+  let f = fixed_[v]; let N = nrm[v]; let q = grm[v]; let ra = unpack4x8unorm(f.ra); let rc = unpack4x8unorm(f.rc); var o: V;
   let h = 1. - (f32(layer) + .3) / max(g.soft.x, 1.);   // outermost first, so it hides the ones below
   let len = q.w * g.fur.x * mix(1., g.fur2.w, ra.z) * g.fur2.y; let up = len * (.2 + g.fur.z * .5);
   o.w = pos[v].xyz + N.xyz * up * h + q.xyz * len * .6 * h * h; o.T = safeN(N.xyz * up + q.xyz * len * 1.2 * h + vec3f(0., 1e-5, 0.));
   o.pos = g.vp * vec4f(o.w, 1.); o.n = N.xyz; o.rest = f.rest; o.high = h; o.bare = max(rc.w, 1. - smoothstep(.001, .006, len));
-  let k = pattern(f.rest, N.xyz, ra, unpack4x8unorm(f.rb), rc, rd, .5, .5);
-  o.col = mix(mix(k.root, g.cUnder.rgb, .5) * .8, k.mid, .5 * h);
+  let root = unpack4x8unorm(coat[v].x).rgb; let mid = unpack4x8unorm(coat[v].y).rgb;
+  o.col = mix(mix(root * root, g.cUnder.rgb, .5) * .8, mid * mid, .5 * h);
   let r = fract(f32(v & 1023u) * .618 + g.frame.z * .381966);
   o.lit = vec4f(through(o.w, keyMap, g.keyVp, g.range.x, g.frame.w, r, 4), through(o.w, rimMap, g.rimVp, g.range.y, .004, r, 3), N.w * mix(.06, .36, h * h), h * .4);
   return o;

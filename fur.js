@@ -107,17 +107,17 @@ export class FurRenderer {
     const s = this.#scatter(m);
     this.bSeed = this.#buf(s.strands); this.bCSeed = this.#buf(s.clumps);
     this.nGuard = s.n - s.nUnder; this.nClump = s.clumps.length / 6;
-    this.bClump = d.createBuffer({ size: this.nClump * 48, usage: 128 }); this.bStrand = d.createBuffer({ size: s.n * 64, usage: 128 });
-    this.meshBuffers = [this.bPos, this.bNrm, this.bGrm, this.bFix, this.bIdx, this.bSeed, this.bCSeed, this.bClump, this.bStrand];
+    this.bClump = d.createBuffer({ size: this.nClump * 48, usage: 128 }); this.bStrand = d.createBuffer({ size: s.n * 64, usage: 128 }); this.bCoat = d.createBuffer({ size: n * 16, usage: 128 }); this.nVertex = n;
+    this.meshBuffers = [this.bPos, this.bNrm, this.bGrm, this.bFix, this.bIdx, this.bSeed, this.bCSeed, this.bClump, this.bStrand, this.bCoat];
     const grow = (entryPoint, constants) => d.createComputePipelineAsync({ layout: 'auto', compute: { module: this.growModule, entryPoint, constants } });
-    [this.cClump, this.cStrand] = await Promise.all([grow('clumpPass'), grow('strandPass', { GUARD_START: s.nUnder })]);
+    [this.cSkin, this.cClump, this.cStrand] = await Promise.all([grow('skinPass'), grow('clumpPass'), grow('strandPass', { GUARD_START: s.nUnder })]);
     const bg = (p, list) => d.createBindGroup({ layout: p.getBindGroupLayout(0), entries: Object.entries(list).map(([b, r]) => ({ binding: +b, resource: r instanceof GPUBuffer ? { buffer: r } : r })) });
     const mesh = { 0: this.ubo, 1: this.bPos, 2: this.bNrm, 3: this.bGrm, 4: this.bFix }, light = { 8: this.keyMap, 9: this.rimMap }, st = { 0: this.ubo, 1: this.bStrand }, seen = { 2: this.bSeen };
     this.bindMesh = () => { this.g.sift = bg(this.cSift, { ...st, 2: this.bSeen, 3: this.bArgs, 4: this.vBody }); };
     this.g = {
       clump: bg(this.cClump, { ...mesh, 5: this.bCSeed, 6: this.bClump }), strand: bg(this.cStrand, { ...mesh, 5: this.bSeed, 6: this.bClump, 7: this.bStrand }),
       under: bg(this.pUnder, { ...st, ...seen, ...light, ...this.scatter }), guard: bg(this.pGuard, { ...st, ...seen, ...light, ...this.scatter }), stage: bg(this.pStage, { 0: this.ubo, ...light }),
-      tally: bg(this.cTally, { 2: this.bSeen, 3: this.bArgs }), depth: bg(this.pDepth, { 0: this.ubo, 1: this.bPos }), down: bg(this.pDown, { ...mesh, ...light, ...this.scatter }),
+      tally: bg(this.cTally, { 2: this.bSeen, 3: this.bArgs }), depth: bg(this.pDepth, { 0: this.ubo, 1: this.bPos }), skin: bg(this.cSkin, { 0: this.ubo, 2: this.bNrm, 4: this.bFix, 7: this.bCoat }), down: bg(this.pDown, { ...mesh, 5: this.bCoat, ...light, ...this.scatter }),
       body: bg(this.pBody, { 0: this.ubo, 1: this.bPos, 2: this.bNrm, 4: this.bFix, ...light }),
       sUnder: this.sUnder.map(p => bg(p, st)), sGuard: this.sGuard.map(p => bg(p, st)), sBody: this.sBody.map(p => bg(p, { 0: this.ubo, 1: this.bPos })),
     };
@@ -200,7 +200,8 @@ export class FurRenderer {
     // hairs up to 15% out of round; the paper's section 5.2.3 turns that into a refraction index
     const a2 = (1 - .15 * s.glints) ** 2, e1 = 2 * .55 * a2 - 1.55 + 2, e2 = 2 * .55 / a2 - 1.55 + 2;
     v(s.warmth, 0, 0, 0); v(s.tilt * Math.PI / 180, s.second, (e1 + e2) / 2 - 1.55, (e1 - e2) / 2);
-    const share = Math.min(1, s.density) * quality; this.layers = share > .01 ? Math.round(4 + 6 * quality) : 0;
+    const share = Math.min(1, s.density) * quality; const away = Math.hypot(...sub(c.eye, c.at));
+    this.layers = share > .01 ? Math.round((3 + 4 * quality) * Math.min(1, Math.max(.5, 2.4 / away * h / 900))) : 0;
     v(P[0], P[5], this.nUnder * share, this.nGuard * share); v(this.layers, share / Math.max(quality, .01), 0, 0);
     this.device.queue.writeBuffer(this.ubo, 0, u); this.device.queue.writeBuffer(this.postUbo, 0, new Float32Array([s.exposure, 1, 0, 0]));
   }
@@ -227,6 +228,7 @@ export class FurRenderer {
     if (this.dirty) {
       const p = e.beginComputePass(), k = Math.ceil((this.nUnder + this.nGuard) / 64);
       p.setPipeline(this.cClump); p.setBindGroup(0, this.g.clump); p.dispatchWorkgroups(Math.ceil(this.nClump / 64));
+      p.setPipeline(this.cSkin); p.setBindGroup(0, this.g.skin); p.dispatchWorkgroups(Math.ceil(this.nVertex / 64));
       p.setPipeline(this.cStrand); p.setBindGroup(0, this.g.strand); p.dispatchWorkgroups(k); p.end();
       [this.keyMap, this.rimMap].forEach((view, i) => {
         const p = e.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
