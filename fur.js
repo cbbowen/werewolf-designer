@@ -1,8 +1,8 @@
 // WebGPU fur renderer. See README.md for the mesh layout and the settings.
-import { GROW, SHADOW, SHADOW_BODY, STRAND, BODY, STAGE, POST } from './shaders.js';
+import { GROW, SHADOW, SHADOW_BODY, DEPTH, CULL, STRAND, DOWN, BODY, STAGE, POST } from './shaders.js';
 import { scatterTable, toHalf, TABLE } from './marschner.js';
 
-const UNDER_SEGS = 3, GUARD_SEGS = 6, BATCH = 32, SAMPLES = 4;
+const UNDER_SEGS = 3, GUARD_SEGS = 6, BATCH = 32, SAMPLES = 4, FINE = 5; // FINE: hairs in each strand, as in shaders.js
 export const PATTERNS = ['solid', 'saddle', 'brindle', 'grizzled', 'wolf grey', 'patches'];
 export const MATERIALS = { skin: 0, eyes: 1, nose: 2, claws: 3, teeth: 4, mouth: 5 };
 
@@ -61,6 +61,8 @@ export class FurRenderer {
 
   async #init() {
     const d = this.device;
+    // a few short strands blend the soft undercoat layers into the long guard hairs
+    this.nStrands = Math.floor(this.maxStrands / 64) * 64; this.nUnder = Math.floor(this.nStrands * .18 / 32) * 32;
     this.ctx = this.canvas.getContext('webgpu'); this.format = navigator.gpu.getPreferredCanvasFormat();
     this.ctx.configure({ device: d, format: this.format, alphaMode: 'opaque' });
     this.ubo = d.createBuffer({ size: 1024, usage: 72 }); this.u = new Float32Array(256);
@@ -72,16 +74,20 @@ export class FurRenderer {
     const U = BATCH, idx = segs => { const v = (segs + 1) * 2, a = []; for (let s = 0; s < U; s++) for (let k = 0; k < segs; k++) { const b = s * v + k * 2; a.push(b, b + 1, b + 2, b + 2, b + 1, b + 3); } return a; };
     this.ib = [UNDER_SEGS, GUARD_SEGS, 2, 3].map(n => { const a = new Uint16Array(idx(n)); const b = this.#buf(a, 16); b.n = a.length; return b; });
     const mod = code => d.createShaderModule({ code });
-    const strand = mod(STRAND), shadow = mod(SHADOW), sbody = mod(SHADOW_BODY), body = mod(BODY), stage = mod(STAGE), post = mod(POST), HDR = 'rgba16float';
+    const strand = mod(STRAND), shadow = mod(SHADOW), sbody = mod(SHADOW_BODY), down = mod(DOWN), body = mod(BODY), stage = mod(STAGE), post = mod(POST), HDR = 'rgba16float';
     const main = (module, constants, over = {}) => d.createRenderPipelineAsync({ layout: 'auto', vertex: { module, constants }, fragment: { module, targets: [{ format: HDR }] },
       primitive: { topology: 'triangle-list', ...over.primitive }, depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less-equal' }, multisample: { count: SAMPLES } });
     const shad = (module, constants) => d.createRenderPipelineAsync({ layout: 'auto', vertex: { module, constants }, primitive: { topology: 'triangle-list' }, depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' } });
     const full = (entryPoint, format, blend) => d.createRenderPipelineAsync({ layout: 'auto', vertex: { module: post, entryPoint: 'vs' }, fragment: { module: post, entryPoint, targets: [{ format, blend }] } });
     const avg = { operation: 'add', srcFactor: 'constant', dstFactor: 'one-minus-constant' };
-    [this.pUnder, this.pGuard, this.pBody, this.pStage, this.sUnder, this.sGuard, this.sBody, this.pAcc, this.pShow] = await Promise.all([
-      main(strand, { SEGS: UNDER_SEGS }), main(strand, { SEGS: GUARD_SEGS }), main(body, {}), main(stage, {}),
+    [this.pDown, this.pUnder, this.pGuard, this.pBody, this.pStage, this.sUnder, this.sGuard, this.sBody, this.pAcc, this.pShow] = await Promise.all([
+      main(down, {}), main(strand, { SEGS: UNDER_SEGS }), main(strand, { SEGS: GUARD_SEGS, FIRST: this.nUnder }), main(body, {}), main(stage, {}),
       Promise.all([0, 1].map(RIM => shad(shadow, { SEGS: 2, RIM }))), Promise.all([0, 1].map(RIM => shad(shadow, { SEGS: 3, RIM }))), Promise.all([0, 1].map(RIM => shad(sbody, { RIM }))),
       full('copy', HDR, { color: avg, alpha: avg }), full('show', this.format)]);
+    const cull = mod(CULL), look = entryPoint => d.createComputePipelineAsync({ layout: 'auto', compute: { module: cull, entryPoint, constants: { GUARD_START: this.nUnder } } });
+    [this.cSift, this.cTally] = await Promise.all([look('sift'), look('tally')]);
+    this.pDepth = await d.createRenderPipelineAsync({ layout: 'auto', vertex: { module: mod(DEPTH) }, primitive: { topology: 'triangle-list' }, depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' } });
+    this.bSeen = d.createBuffer({ size: this.nStrands * 4, usage: 128 }); this.bArgs = d.createBuffer({ size: 64, usage: 128 | 256 | 8 | 4 }); this.bCount = d.createBuffer({ size: 64, usage: 1 | 8 });
     this.growModule = mod(GROW);
     if (this.timing) { this.qs = d.createQuerySet({ type: 'timestamp', count: 2 }); this.qb = d.createBuffer({ size: 16, usage: 0x200 | 4 }); this.qr = d.createBuffer({ size: 16, usage: 1 | 8 }); }
   }
@@ -100,19 +106,22 @@ export class FurRenderer {
     this.bPos = this.#buf(m.position); this.bNrm = this.#buf(m.normal); this.bGrm = this.#buf(m.groom); this.bFix = this.#buf(new Uint8Array(fx)); this.bIdx = this.#buf(m.index, 16);
     const s = this.#scatter(m);
     this.bSeed = this.#buf(s.strands); this.bCSeed = this.#buf(s.clumps);
-    this.nUnder = s.nUnder; this.nGuard = s.n - s.nUnder; this.nClump = s.clumps.length / 6;
+    this.nGuard = s.n - s.nUnder; this.nClump = s.clumps.length / 6;
     this.bClump = d.createBuffer({ size: this.nClump * 48, usage: 128 }); this.bStrand = d.createBuffer({ size: s.n * 64, usage: 128 });
     this.meshBuffers = [this.bPos, this.bNrm, this.bGrm, this.bFix, this.bIdx, this.bSeed, this.bCSeed, this.bClump, this.bStrand];
     const grow = (entryPoint, constants) => d.createComputePipelineAsync({ layout: 'auto', compute: { module: this.growModule, entryPoint, constants } });
     [this.cClump, this.cStrand] = await Promise.all([grow('clumpPass'), grow('strandPass', { GUARD_START: s.nUnder })]);
     const bg = (p, list) => d.createBindGroup({ layout: p.getBindGroupLayout(0), entries: Object.entries(list).map(([b, r]) => ({ binding: +b, resource: r instanceof GPUBuffer ? { buffer: r } : r })) });
-    const mesh = { 0: this.ubo, 1: this.bPos, 2: this.bNrm, 3: this.bGrm, 4: this.bFix }, light = { 8: this.keyMap, 9: this.rimMap }, st = { 0: this.ubo, 1: this.bStrand };
+    const mesh = { 0: this.ubo, 1: this.bPos, 2: this.bNrm, 3: this.bGrm, 4: this.bFix }, light = { 8: this.keyMap, 9: this.rimMap }, st = { 0: this.ubo, 1: this.bStrand }, seen = { 2: this.bSeen };
+    this.bindMesh = () => { this.g.sift = bg(this.cSift, { ...st, 2: this.bSeen, 3: this.bArgs, 4: this.vBody }); };
     this.g = {
       clump: bg(this.cClump, { ...mesh, 5: this.bCSeed, 6: this.bClump }), strand: bg(this.cStrand, { ...mesh, 5: this.bSeed, 6: this.bClump, 7: this.bStrand }),
-      under: bg(this.pUnder, { ...st, ...light, ...this.scatter }), guard: bg(this.pGuard, { ...st, ...light, ...this.scatter }), stage: bg(this.pStage, { 0: this.ubo, ...light }),
+      under: bg(this.pUnder, { ...st, ...seen, ...light, ...this.scatter }), guard: bg(this.pGuard, { ...st, ...seen, ...light, ...this.scatter }), stage: bg(this.pStage, { 0: this.ubo, ...light }),
+      tally: bg(this.cTally, { 2: this.bSeen, 3: this.bArgs }), depth: bg(this.pDepth, { 0: this.ubo, 1: this.bPos }), down: bg(this.pDown, { ...mesh, ...light, ...this.scatter }),
       body: bg(this.pBody, { 0: this.ubo, 1: this.bPos, 2: this.bNrm, 4: this.bFix, ...light }),
       sUnder: this.sUnder.map(p => bg(p, st)), sGuard: this.sGuard.map(p => bg(p, st)), sBody: this.sBody.map(p => bg(p, { 0: this.ubo, 1: this.bPos })),
     };
+    if (this.vBody) this.bindMesh();
     this.#bounds(m.position); this.invalidate();
   }
   // New shape, same topology. Arrays are in the same layout as in setMesh; groom may be left out.
@@ -149,7 +158,7 @@ export class FurRenderer {
       }
       return out;
     };
-    const n = Math.floor(this.maxStrands / 64) * 64, nUnder = Math.floor(n * .45 / 32) * 32;
+    const n = this.nStrands, nUnder = this.nUnder;
     const big = Math.max(1, Math.round(W / .0021)), small = Math.max(1, Math.round(W / .00021));
     const clumps = put(cumW, W, big + small, true); // first `big` are locks, the rest are wisps
     const strands = new Uint32Array(n * 6); strands.set(put(cumW, W, nUnder, true)); strands.set(put(cumW, W, n - nUnder, true), nUnder * 6);
@@ -191,6 +200,8 @@ export class FurRenderer {
     // hairs up to 15% out of round; the paper's section 5.2.3 turns that into a refraction index
     const a2 = (1 - .15 * s.glints) ** 2, e1 = 2 * .55 * a2 - 1.55 + 2, e2 = 2 * .55 / a2 - 1.55 + 2;
     v(s.tilt * Math.PI / 180, s.second, (e1 + e2) / 2 - 1.55, (e1 - e2) / 2);
+    const share = Math.min(1, s.density) * quality; this.layers = share > .01 ? Math.round(4 + 6 * quality) : 0;
+    v(P[0], P[5], this.nUnder * share, this.nGuard * share); v(this.layers, share / Math.max(quality, .01), 0, 0);
     this.device.queue.writeBuffer(this.ubo, 0, u); this.device.queue.writeBuffer(this.postUbo, 0, new Float32Array([s.exposure, 1, 0, 0]));
   }
   #targets() {
@@ -198,6 +209,7 @@ export class FurRenderer {
     for (const t of this.tex ?? []) t.destroy(); this.tw = w; this.th = h; this.accum = 0;
     const t = (format, usage, sampleCount = 1) => this.device.createTexture({ size: [w, h], format, usage, sampleCount });
     this.tex = [t('rgba16float', 16, SAMPLES), t('depth32float', 16, SAMPLES), t('rgba16float', 20), t('rgba16float', 20)];
+    const half = this.device.createTexture({ size: [Math.ceil(w / 2), Math.ceil(h / 2)], format: 'depth32float', usage: 20 }); this.tex.push(half); this.vBody = half.createView(); this.bindMesh();
     [this.vMs, this.vZ, this.vOne, this.vAcc] = this.tex.map(t => t.createView());
     this.gAcc = this.device.createBindGroup({ layout: this.pAcc.getBindGroupLayout(0), entries: [{ binding: 0, resource: this.vOne }] });
     this.gShow = this.device.createBindGroup({ layout: this.pShow.getBindGroupLayout(0), entries: [{ binding: 0, resource: this.vAcc }, { binding: 1, resource: { buffer: this.postUbo } }] });
@@ -212,7 +224,6 @@ export class FurRenderer {
     this.#uniforms(time, quality);
     const e = this.device.createCommandEncoder(), share = Math.min(1, this.settings.density) * quality, busy = this.timing && !this.reading;
     const uB = Math.max(1, Math.round(this.nUnder / BATCH * share)), gB = Math.max(1, Math.round(this.nGuard / BATCH * share)), g0 = this.nUnder / BATCH, skin = this.mesh.groups.find(g => g.name === 'skin') ?? { start: 0, count: this.mesh.index.length };
-    this.drawn = (uB + gB) * BATCH;
     if (this.dirty) {
       const p = e.beginComputePass(), k = Math.ceil((this.nUnder + this.nGuard) / 64);
       p.setPipeline(this.cClump); p.setBindGroup(0, this.g.clump); p.dispatchWorkgroups(Math.ceil(this.nClump / 64));
@@ -221,23 +232,34 @@ export class FurRenderer {
         const p = e.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
         p.setPipeline(this.sBody[i]); p.setBindGroup(0, this.g.sBody[i]); p.setIndexBuffer(this.bIdx, 'uint32'); p.drawIndexed(this.mesh.index.length);
         p.setPipeline(this.sUnder[i]); p.setBindGroup(0, this.g.sUnder[i]); p.setIndexBuffer(this.ib[2], 'uint16'); p.drawIndexed(this.ib[2].n, Math.ceil(uB * .3));
-        p.setPipeline(this.sGuard[i]); p.setBindGroup(0, this.g.sGuard[i]); p.setIndexBuffer(this.ib[3], 'uint16'); p.drawIndexed(this.ib[3].n, Math.ceil(gB * .45), 0, 0, g0); p.end();
+        p.setPipeline(this.sGuard[i]); p.setBindGroup(0, this.g.sGuard[i]); p.setIndexBuffer(this.ib[3], 'uint16'); p.drawIndexed(this.ib[3].n, Math.ceil(gB * .3), 0, 0, g0); p.end();
       });
       this.dirty = false;
+    }
+    if (!this.accum) { // the camera or the fur changed: choose the strands to draw again
+      const list = i => [0, 0, this.ib[i].n, 0, 0, 0, 0, 0];
+      this.device.queue.writeBuffer(this.bArgs, 0, new Uint32Array([...list(0), ...list(1)]));
+      const z = e.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: this.vBody, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
+      z.setPipeline(this.pDepth); z.setBindGroup(0, this.g.depth); z.setIndexBuffer(this.bIdx, 'uint32'); z.drawIndexed(skin.count, 1, skin.start); z.end();
+      const c = e.beginComputePass(); c.setPipeline(this.cSift); c.setBindGroup(0, this.g.sift); c.dispatchWorkgroups(Math.ceil(this.nStrands / 64));
+      c.setPipeline(this.cTally); c.setBindGroup(0, this.g.tally); c.dispatchWorkgroups(1); c.end();
+      if (!this.counting) e.copyBufferToBuffer(this.bArgs, 0, this.bCount, 0, 64);
     }
     const p = e.beginRenderPass({ colorAttachments: [{ view: this.vMs, resolveTarget: this.vOne, loadOp: 'clear', storeOp: 'discard', clearValue: [0, 0, 0, 1] }],
       depthStencilAttachment: { view: this.vZ, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' }, timestampWrites: busy ? { querySet: this.qs, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } : undefined });
     p.setPipeline(this.pBody); p.setBindGroup(0, this.g.body); p.setIndexBuffer(this.bIdx, 'uint32');
     for (const g of this.mesh.groups) if (g.count) p.drawIndexed(g.count, 1, g.start, 0, MATERIALS[g.name] ?? 0);
-    p.setPipeline(this.pGuard); p.setBindGroup(0, this.g.guard); p.setIndexBuffer(this.ib[1], 'uint16'); p.drawIndexed(this.ib[1].n, gB, 0, 0, g0);
-    p.setPipeline(this.pUnder); p.setBindGroup(0, this.g.under); p.setIndexBuffer(this.ib[0], 'uint16'); p.drawIndexed(this.ib[0].n, uB);
+    p.setPipeline(this.pGuard); p.setBindGroup(0, this.g.guard); p.setIndexBuffer(this.ib[1], 'uint16'); p.drawIndexedIndirect(this.bArgs, 40);
+    p.setPipeline(this.pUnder); p.setBindGroup(0, this.g.under); p.setIndexBuffer(this.ib[0], 'uint16'); p.drawIndexedIndirect(this.bArgs, 8);
+    if (this.layers) { p.setPipeline(this.pDown); p.setBindGroup(0, this.g.down); p.setIndexBuffer(this.bIdx, 'uint32'); p.drawIndexed(skin.count, this.layers, skin.start); }
     p.setPipeline(this.pStage); p.setBindGroup(0, this.g.stage); p.draw(3); p.end();
     const a = e.beginRenderPass({ colorAttachments: [{ view: this.vAcc, loadOp: this.accum ? 'load' : 'clear', storeOp: 'store' }] }), k = 1 / (this.accum + 1);
     a.setPipeline(this.pAcc); a.setBindGroup(0, this.gAcc); a.setBlendConstant([k, k, k, k]); a.draw(3); a.end();
     const s = e.beginRenderPass({ colorAttachments: [{ view: this.ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }] });
     s.setPipeline(this.pShow); s.setBindGroup(0, this.gShow); s.draw(3); s.end();
     if (busy) { e.resolveQuerySet(this.qs, 0, 2, this.qb, 0); e.copyBufferToBuffer(this.qb, 0, this.qr, 0, 16); }
-    this.device.queue.submit([e.finish()]); this.accum++;
+    const count = !this.accum && !this.counting; this.device.queue.submit([e.finish()]); this.accum++;
+    if (count) { this.counting = true; this.bCount.mapAsync(1).then(() => { const n = new Uint32Array(this.bCount.getMappedRange()); this.drawn = (n[1] + n[9]) * FINE; this.bCount.unmap(); this.counting = false; }, () => {}); }
     if (busy) { this.reading = true; this.qr.mapAsync(1).then(() => { const t = new BigUint64Array(this.qr.getMappedRange()); this.gpuMs = Number(t[1] - t[0]) / 1e6; this.qr.unmap(); this.reading = false; }, () => {}); }
   }
   destroy() { this.device.destroy(); }
