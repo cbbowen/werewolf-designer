@@ -184,16 +184,18 @@ export class FurRenderer {
 
   #uniforms(time, quality) {
     const s = this.settings, u = this.u, c = this.camera, w = this.canvas.width, h = this.canvas.height, E = ENVIRONMENTS[s.env], b = this.bounds, f = this.accum;
+    // Pale fur sends most light back, so the lamps on the creature are turned down for it, as a photographer would. The stage keeps its look.
+    const lum = k => { const c = lin(s[k]); return .3 * c[0] + .59 * c[1] + .11 * c[2]; }, dim = 1 / (1 + Math.max(0, lum('base') * (1 - .4 * s.pale) + lum('paleColor') * .4 * s.pale - .32)); this.dim = dim;
     const halton = (i, b) => { let r = 0, k = 1; while (i > 0) { k /= b; r += k * (i % b); i = Math.floor(i / b); } return r; };
     const P = persp(c.fov, w / h, .05, 40), jx = f ? halton(f, 2) - .5 : 0, jy = f ? halton(f, 3) - .5 : 0; P[8] = jx * 2 / w - (c.shift?.[0] ?? 0); P[9] = jy * 2 / h - (c.shift?.[1] ?? 0); // shift slides the picture, in half screens
     const vp = mul(P, look(c.eye, c.at)), kd = direction(s.keyAz, s.keyEl), rd = direction(s.rimAz, s.rimEl), R = b.r + .22 * s.length * Math.max(1, s.mane), L = d => mul(ortho(R, 2 * R), look(b.mid.map((v, i) => v + d[i] * R), b.mid));
     u.set(vp, 0); u.set(invert(vp), 16); u.set(L(kd), 32); u.set(L(rd), 48);
-    let o = 64; const v = (...a) => { u.set(a, o); o += 4; }, ep = s.envPower, x = (a, k, w = 0) => v(a[0] * k, a[1] * k, a[2] * k, w);
+    let o = 64; const v = (...a) => { u.set(a, o); o += 4; }, ep = s.envPower * dim, x = (a, k, w = 0) => v(a[0] * k, a[1] * k, a[2] * k, w);
     v(...c.eye, 2 * Math.tan(c.fov / 2) / h); v(time, s.wind, f, .003 + s.keySoft * .035);
     v(s.length, s.clumping, s.lift, s.curl); v(s.thickness, s.undercoat, s.droop, s.mane); v(s.roughness, s.sheen, s.glow, quality ** -.5);
-    v(...kd, 0); x(lin(s.keyColor), s.keyPower); v(...rd, 0); x(lin(s.rimColor), s.rimPower);
+    v(...kd, 0); x(lin(s.keyColor), s.keyPower * dim); v(...rd, 0); x(lin(s.rimColor), s.rimPower * dim);
     x(E.top, ep); x(E.mid, ep); x(E.low, ep); v(...direction(E.at[0] + s.envTurn, E.at[1]), E.at[2]); x(E.glow, ep);
-    const bk = .35 + .65 * Math.min(ep, 2); x(E.bg0, bk); x(E.bg1, bk); x(E.floor, 1);
+    const bk = .35 + .65 * Math.min(s.envPower, 2); x(E.bg0, bk); x(E.bg1, bk); x(E.floor, 1 / dim);
     for (const k of ['base', 'mark', 'paleColor', 'under', 'eye']) x(lin(s[k]), 1);
     v(Math.max(0, PATTERNS.indexOf(s.pattern)), s.strength, s.scale, s.softness); v(s.seed, s.pale, s.variation, .017 * Math.sqrt(Math.max(.3, s.length)) / (.45 + .7 * s.density));
     v(2 * R, 2 * R, 2.6 * Math.max(.6, .8 / Math.max(.25, quality)), 0);
@@ -201,7 +203,7 @@ export class FurRenderer {
     const a2 = (1 - .15 * s.glints) ** 2, e1 = 2 * .55 * a2 - 1.55 + 2, e2 = 2 * .55 / a2 - 1.55 + 2;
     v(s.warmth, 0, 0, 0); v(s.tilt * Math.PI / 180, s.second, (e1 + e2) / 2 - 1.55, (e1 - e2) / 2);
     const share = Math.min(1, s.density) * quality; const away = Math.hypot(...sub(c.eye, c.at));
-    this.layers = share > .01 ? Math.max(1, Math.round((1 + 6 * quality) * Math.min(1, Math.max(.5, 2.4 / away * h / 900)))) : 0;
+    this.layers = share > .01 ? Math.max(1, Math.round((1 + 5 * quality) * Math.min(1, Math.max(.5, 2.4 / away * h / 900)))) : 0;
     v(P[0], P[5], this.nUnder * share, this.nGuard * share); v(this.layers, share / Math.max(quality, .01), 0, 0);
     this.device.queue.writeBuffer(this.ubo, 0, u); this.device.queue.writeBuffer(this.postUbo, 0, new Float32Array([s.exposure, 1, 0, 0]));
   }

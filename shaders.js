@@ -296,18 +296,19 @@ const LIGHT = /* wgsl */`
 @group(0) @binding(9) var rimMap: texture_depth_2d;
 // Fraction of light that gets through the fur in front of p. Uses depth travelled behind the first
 // surface the light meets, so it fades softly like a volume instead of switching on and off.
-fn through(p: vec3f, map: texture_depth_2d, vp: mat4x4f, range: f32, soft: f32, h: f32, taps: i32) -> f32 {
+// y is the share of the lamp not blocked by something solid, such as an arm: deeper than any fur.
+fn through(p: vec3f, map: texture_depth_2d, vp: mat4x4f, range: f32, soft: f32, h: f32, taps: i32) -> vec2f {
   let c = vp * vec4f(p, 1.); let size = f32(textureDimensions(map).x);
   let uv = (c.xy * vec2f(.5, -.5) + .5) * size;
-  var s = 0.;
+  var s = vec2f(0.);
   let rad = 1.2 + soft * size / range;
   for (var i = 0; i < taps; i++) {
     let a = h * 6.2832 + f32(i) * 2.39996; let r = sqrt((f32(i) + fract(h * 7.31)) / f32(taps)) * rad;
     let q = vec2i(uv + vec2f(cos(a), sin(a)) * r);
-    if (any(q < vec2i(0)) || any(q >= vec2i(i32(size)))) { s += 1.; continue; }
-    let first = textureLoad(map, q, 0); if (first >= 1.) { s += 1.; continue; }
+    if (any(q < vec2i(0)) || any(q >= vec2i(i32(size)))) { s += vec2f(1.); continue; }
+    let first = textureLoad(map, q, 0); if (first >= 1.) { s += vec2f(1.); continue; }
     let d = (c.z - first) * range;
-    s += exp(-max(d - .002, 0.) / g.pat2.w);
+    let t = max(d - .002, 0.) / g.pat2.w; let solid = t * t * .04; s += vec2f(exp(-t), 1. / (1. + solid * solid));
   }
   return s / f32(taps);
 }
@@ -364,17 +365,36 @@ fn hairLobes(f: Fibre, L: vec3f) -> Lobes {
   let h = dot(safeN(Lp + f.Vp + f.axis * 1e-4), f.axis); let c2 = 2. * h * h - 1.;
   let trt = around(phi, index + g.gloss.z + g.gloss.w * c2);
   o += fit * mTRT * trt.y * exp(-f.deep * trt.w) * g.hair.y * g.gloss.y;
-  return Lobes(o * cl / (cd * cd), left);
+  let usual = 1. - .07 / (cl * sqrt(sqrt(cl))) - .056 / cl * f.twice; // the simulation already has highlights of normal strength
+  return Lobes(o * cl / (cd * cd), min(left / max(usual, vec3f(.05)), vec3f(1.)));
 }
-// Light that has wandered between many hairs. The paper models one hair only, so this is added on top, and kept
-// low enough that the two highlights read. Lamp strengths leave out pi here, so the lobes above are multiplied by it.
+// Light that has already bounced between hairs, which a one-hair model leaves out. It is what makes pale fur pale: hairs a
+// little below the surface get light from every side and end up brighter than the ones on top. Fitted to a photon simulation
+// of deep fur made of these same hairs (tools/light): coat colour, lamp height mu and depth t (in mean free paths) in, light
+// out, within about 5% of the brightest value for pale coats. In the simulation, thick fur under even light returns the coat colour.
+struct Pale { fade: vec3f, strength: vec3f, near: vec3f }; // what does not depend on the lamp
+fn paleOf(col: vec3f, part: f32) -> Pale {
+  let c = clamp(col, vec3f(.01), vec3f(1.)); let x = -log(c); let q = sqrt(c);
+  return Pale(.244 + .069 * x + .03 * x * x, .611 * part * q * sqrt(q), 4.043 - .439 * c);
+}
+fn wander(p: Pale, nl: f32, tr: f32, open: f32) -> vec3f {
+  let mu = clamp((nl + .22) / 1.22, 0., 1.); if (mu <= 0. || open < .002) { return vec3f(0.); } // the edge of the lit side is soft
+  let t = -log(clamp(tr / open, 1e-9, 1.)) * max(mu, .08); let e = exp(-p.fade * t);
+  return p.strength * (mu * open) * max((1. + 1.739 * mu) * e - (p.near * mu - 1.375) * exp(-1.152 * t), vec3f(0.));
+}
+fn paleness(col: vec3f) -> f32 { return smoothstep(.12, .55, dot(col, vec3f(.3, .59, .11))); }
+// Both lamps together. It changes slowly along a hair, so it is worked out per vertex. a, b: what "through" gave for each lamp.
+fn wanderBoth(col: vec3f, n: vec3f, a: vec2f, b: vec2f) -> vec3f {
+  let part = paleness(col); if (part <= .01) { return vec3f(0.); } let p = paleOf(col, part);
+  return wander(p, dot(n, g.keyDir.xyz), a.x, a.y) * g.keyCol.rgb + wander(p, dot(n, g.rimDir.xyz), b.x, b.y) * g.rimCol.rgb * .6;
+}
+// The same light in darker coats, where it matters less: a simple term judged by eye.
 const SOFT = .68;
-fn hairScatter(L: vec3f, V: vec3f, T: vec3f, n: vec3f, col: vec3f, tr: f32) -> vec3f {
+// fk: which way the hair seems to face. hue: log2 of the colour over its brightness
+fn hairScatter(L: vec3f, T: vec3f, fk: vec3f, col: vec3f, hue: vec3f, tr: f32) -> vec3f {
   let sl = dot(T, L); let kaj = sqrt(max(1. - sl * sl, 0.));
-  let fk = safeN(mix(safeN(V - T * dot(T, V)), n, .62));
   let wrap = clamp((dot(fk, L) + .45) / 2.1, 0., 1.);
-  let lum = max(dot(col, vec3f(.3, .59, .11)), .001);
-  let tint = pow(clamp(col / lum, vec3f(.05), vec3f(4.)), vec3f((1. - tr) * .2));
+  let tint = exp2(hue * (1. - tr) * .2);
   return min(col * tint, vec3f(1.)) * mix(wrap, kaj * wrap * 1.5, .4);
 }
 `;
@@ -421,20 +441,26 @@ fn hidden(p: vec3f, slack: f32) -> bool {
 `;
 
 const LIT = /* wgsl */`
-struct Lit { key: f32, rim: f32, occ: f32, high: f32 };
+const FAINT = .006; // the share of a lamp below which its direct light is not worth working out
+struct Lit { key: f32, rim: f32, occ: f32, high: f32, glow: vec3f };
 // One hair under both lamps and the surroundings. shine: 0 leaves only the soft light, for the undercoat.
 fn shade(col: vec3f, T: vec3f, V: vec3f, n: vec3f, l: Lit, roll: f32, shine: bool) -> vec3f {
+  let lum = dot(col, vec3f(.3, .59, .11)); let pale = smoothstep(.12, .55, lum); var rest = vec3f(1.);
   let deep = mix(.8, .38, clamp(dot(col, vec3f(.33)) * 1.6, 0., 1.)); // pale fur lets more light wander inside
-  var c = vec3f(0.); var fib: Fibre; if (shine) { fib = fibre(V, T, n, col, g.hair.x, roll); }
+  let Nf = safeN(V - T * dot(T, V)); let fk = safeN(mix(Nf, n, .62)); let hue = log2(clamp(col / max(lum, .001), vec3f(.05), vec3f(4.)));
+  var c = vec3f(0.); var fib: Fibre; let direct = shine && max(l.key, l.rim) > FAINT; if (direct) { fib = fibre(V, T, n, col, g.hair.x, roll); }
   for (var k = 0; k < 2; k++) {
-    let key = k == 0; let L = select(g.rimDir.xyz, g.keyDir.xyz, key); let tr = select(l.rim, l.key, key); if (tr < .002) { continue; }
-    var s = SOFT * hairScatter(L, V, T, n, col, tr) * pow(tr, deep) * select(mix(.35, .8, l.high), mix(.45, 1., l.high), key);
-    if (shine) { let h = hairLobes(fib, L); s = s * h.left + h.c * tr * 3.14159 * select(.6, mix(.5, 1., l.occ), key); }
+    let key = k == 0; let L = select(g.rimDir.xyz, g.keyDir.xyz, key); let tr = select(l.rim, l.key, key); if (tr < FAINT) { continue; }
+    var s = vec3f(0.); // Lamp strengths leave out pi here, so the lobes are multiplied by it
+    if (pale < .99) { s += (1. - pale) * SOFT * hairScatter(L, T, fk, col, hue, tr) * pow(tr, deep) * select(mix(.35, .8, l.high), mix(.45, 1., l.high), key); }
+    if (shine) { let h = hairLobes(fib, L); rest = min(rest, h.left); s = s * h.left + h.c * tr * 3.14159 * select(.6, mix(.5, 1., l.occ), key); }
+    else { let sl = dot(T, L); s += pale * .12 * col * sqrt(max(1. - sl * sl, 0.)) * tr * select(.6, 1., key); }
     c += s * select(g.rimCol.rgb, g.keyCol.rgb, key);
   }
-  let Nf = safeN(V - T * dot(T, V)); let N = safeN(mix(Nf, n, .65));
+  c += l.glow * rest;
+  let N = safeN(mix(Nf, n, .65));
   var gleam = 0.; if (shine) { gleam = min((fres(dot(N, V)) * .5 + .012) * g.hair.y * l.occ * l.occ * l.high, 1.); }
-  c += env(N, 1.) * col * pow(vec3f(l.occ), mix(vec3f(1.25), vec3f(.75), col)) * (1. - gleam);
+  c += env(N, 1.) * col * exp2(log2(max(l.occ, 1e-4)) * (1.25 - .5 * col)) * (1. - gleam);
   if (shine) { c += env(reflect(-V, safeN(mix(Nf, n, .35))), .55) * gleam; }
   return c;
 }
@@ -452,7 +478,7 @@ override FIRST: u32 = 0u;
 // hair's own range, and a slightly negative light value turns pow() into NaN on many graphics cards.
 struct V { @builtin(position) pos: vec4f, @location(0) @interpolate(perspective, centroid) w: vec3f, @location(1) @interpolate(perspective, centroid) T: vec3f, @location(2) @interpolate(perspective, centroid) n: vec3f,
   @location(3) @interpolate(perspective, centroid) col: vec3f, @location(4) @interpolate(perspective, centroid) lit: vec4f, @location(5) @interpolate(flat) seed: u32, @location(6) @interpolate(perspective, centroid) cov: f32,
-  @location(7) at: vec2f }; // across the ribbon -1..1 and along it 0..1; not centroid, since samples are offset from the centre
+  @location(7) at: vec2f, @location(8) @interpolate(perspective, centroid) glow: vec3f }; // across the ribbon -1..1 and along it 0..1; not centroid, since samples are offset from the centre
 @vertex fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst: u32) -> V {
   let id = seen[FIRST + slot(vid, inst)]; var o: V;
   if (id == 0xffffffffu) { o.pos = vec4f(2., 2., 2., 1.); return o; }
@@ -468,7 +494,8 @@ struct V { @builtin(position) pos: vec4f, @location(0) @interpolate(perspective,
   let c = mix(mix(c0, c1, smoothstep(0., .5, q.t)), c2, smoothstep(.52, .86, q.t)); o.col = c * c;
   let h = fract(q.misc.z * 17.3 + f32(q.id & 255u) * .618 + g.frame.z * .381966);
   let height = q.t * q.misc.y;
-  o.lit = vec4f(through(q.p, keyMap, g.keyVp, g.range.x, g.frame.w, h, 4), through(q.p, rimMap, g.rimVp, g.range.y, .004, h, 3),
+  let sun = through(q.p, keyMap, g.keyVp, g.range.x, g.frame.w, h, 4); let rim = through(q.p, rimMap, g.rimVp, g.range.y, .004, h, 3); o.glow = wanderBoth(o.col, o.n, sun, rim);
+  o.lit = vec4f(sun.x, rim.x,
     q.misc.x * mix(.1, 1., pow(height, 1.15)), height);
   o.seed = q.id;
   return o;
@@ -493,11 +520,11 @@ struct F { @location(0) c: vec4f, @builtin(sample_mask) m: u32 };
   let k = i.seed * 16u + u32(cell(at)); let r = hash11(k + 7u) - .5; let near = 1. / (1. + .35 * FINE * abs(dx.x) + .35 * FINE * abs(dy.x));
   let T0 = safeN(i.T); let S = safeN(cross(T0, V)); let T = safeN(T0 + S * r * .24 * near);
   let n = safeN(safeN(i.n) + S * at.x * .45);
-  let col = max(i.col * (1. + (fract(r * 91.7) - .5) * .7 * near), vec3f(.003));
+  let tone = 1. + (fract(r * 91.7) - .5) * .7 * near; let col = max(i.col * tone, vec3f(.003));
   // some hairs of a wisp lie behind the others: less light reaches them, most of all near the root
   let sunk = 1. - (.25 + .35 * near) * hash11(k + 3u) * (1. - .7 * at.y);
   let lit = clamp(i.lit * vec4f(sunk, sunk, sunk, 1.), vec4f(0.), vec4f(1.));
-  o.c = vec4f(squeeze(shade(col, T, V, n, Lit(lit.x, lit.y, lit.z, lit.w), hash11(k + 5u) * 6.2832, true)), 1.);
+  o.c = vec4f(squeeze(shade(col, T, V, n, Lit(lit.x, lit.y, lit.z, lit.w, max(i.glow, vec3f(0.)) * tone), hash11(k + 5u) * 6.2832, true)), 1.);
   return o;
 }
 `;
@@ -506,7 +533,7 @@ struct F { @location(0) c: vec4f, @builtin(sample_mask) m: u32 };
 // noise, fixed to the skin, line up from layer to layer and read as dense down between the strands.
 export const DOWN = COMMON + MESH_IN + LIGHT + HAIR + LIT + /* wgsl */`
 @group(0) @binding(5) var<storage, read> coat: array<vec4u>;
-struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) T: vec3f, @location(2) n: vec3f, @location(3) col: vec3f, @location(4) lit: vec4f, @location(5) rest: vec3f, @location(6) high: f32, @location(7) bare: f32 };
+struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) T: vec3f, @location(2) n: vec3f, @location(3) col: vec3f, @location(4) lit: vec4f, @location(5) rest: vec3f, @location(6) high: f32, @location(7) bare: f32, @location(8) glow: vec3f };
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) layer: u32) -> V {
   let f = fixed_[v]; let N = nrm[v]; let q = grm[v]; let ra = unpack4x8unorm(f.ra); let rc = unpack4x8unorm(f.rc); var o: V;
   let h = 1. - (f32(layer) + .3) / max(g.soft.x, 1.);   // outermost first, so it hides the ones below
@@ -516,7 +543,8 @@ struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) T:
   let root = unpack4x8unorm(coat[v].x).rgb; let mid = unpack4x8unorm(coat[v].y).rgb;
   o.col = mix(mix(root * root, g.cUnder.rgb, .5) * .8, mid * mid, .5 * h);
   let r = fract(f32(v & 1023u) * .618 + g.frame.z * .381966);
-  o.lit = vec4f(through(o.w, keyMap, g.keyVp, g.range.x, g.frame.w, r, 4), through(o.w, rimMap, g.rimVp, g.range.y, .004, r, 3), N.w * mix(.06, .36, h * h), h * .4);
+  let sun = through(o.w, keyMap, g.keyVp, g.range.x, g.frame.w, r, 2); let rim = through(o.w, rimMap, g.rimVp, g.range.y, .004, r, 2); o.glow = wanderBoth(o.col, o.n, sun, rim);
+  o.lit = vec4f(sun.x, rim.x, N.w * mix(.06, .36, h * h), h * .4);
   return o;
 }
 struct F { @location(0) c: vec4f, @builtin(sample_mask) m: u32 };
@@ -529,7 +557,7 @@ struct F { @location(0) c: vec4f, @builtin(sample_mask) m: u32 };
   for (var k = 0u; k < 4u; k++) { if (hash11(s + k * 101u) < cov) { o.m |= 1u << k; } }
   if (o.m == 0u) { discard; }
   let lit = clamp(i.lit, vec4f(0.), vec4f(1.)); let V = safeN(g.cam.xyz - i.w);
-  o.c = vec4f(squeeze(shade(max(i.col * mix(.75 + .5 * v, 1., blur), vec3f(.003)), safeN(i.T), V, safeN(i.n), Lit(lit.x, lit.y, lit.z, lit.w), 0., false)), 1.);
+  o.c = vec4f(squeeze(shade(max(i.col * mix(.75 + .5 * v, 1., blur), vec3f(.003)), safeN(i.T), V, safeN(i.n), Lit(lit.x, lit.y, lit.z, lit.w, max(i.glow, vec3f(0.))), 0., false)), 1.);
   return o;
 }
 `;
@@ -568,7 +596,7 @@ fn ggx(nh: f32, a: f32) -> f32 { let d = nh * nh * (a * a - 1.) + 1.; return a *
   else if (i.kind == 4u) { alb = vec3f(.62, .55, .42); rough = .22; }
   else if (i.kind == 5u) { alb = vec3f(.16, .035, .035); rough = .3; }
   let h = hash31(vec3f(i.pos.xy, g.frame.z));
-  let tk = through(i.w + n * .003, keyMap, g.keyVp, g.range.x, g.frame.w + .003, h, 5); let tr = through(i.w + n * .003, rimMap, g.rimVp, g.range.y, .005, h, 4);
+  let tk = through(i.w + n * .003, keyMap, g.keyVp, g.range.x, g.frame.w + .003, h, 5).x; let tr = through(i.w + n * .003, rimMap, g.rimVp, g.range.y, .005, h, 4).x;
   let deep = mix(1., .16, fuzz); // skin sits in the shade of the fur above it
   var c = alb * env(n, 1.) * i.ao * deep;
   let nv = clamp(dot(n, V), .02, 1.); let F = spec + (1. - spec) * pow(1. - nv, 5.) * (1. - rough);
@@ -599,7 +627,7 @@ struct F { @location(0) c: vec4f, @builtin(frag_depth) z: f32 };
     let t = -g.cam.y / d.y; let p = g.cam.xyz + d * t; let r = length(p.xz);
     if (t > 0. && r < 14.) {
       let h = hash31(vec3f(i.pos.xy, g.frame.z));
-      let s = through(p + vec3f(0., .002, 0.), keyMap, g.keyVp, g.range.x, .05, h, 12); let s2 = through(p + vec3f(0., .002, 0.), rimMap, g.rimVp, g.range.y, .05, h, 8);
+      let s = through(p + vec3f(0., .002, 0.), keyMap, g.keyVp, g.range.x, .05, h, 12).x; let s2 = through(p + vec3f(0., .002, 0.), rimMap, g.rimVp, g.range.y, .05, h, 8).x;
       let feet = exp(-dot(vec2f(abs(p.x) - .27, p.z - .06), vec2f(abs(p.x) - .27, p.z - .06)) * 26.) * .62 + exp(-r * r * 2.2) * .4;
       let grain = .93 + .14 * noise(p * 60.);
       let lit = g.floorCol.rgb * grain * (g.keyCol.rgb * max(g.keyDir.y, 0.) * s * .8 + g.rimCol.rgb * max(g.rimDir.y, 0.) * s2 * .35 + env(vec3f(0., 1., 0.), 1.) * (1. - clamp(feet, 0., .9)));
