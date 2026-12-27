@@ -6,6 +6,8 @@ const UNDER_SEGS = 3, GUARD_SEGS = 6, BATCH = 32, SAMPLES = 4, FINE = 5; // FINE
 export const PATTERNS = ['solid', 'saddle', 'brindle', 'grizzled', 'wolf grey', 'patches'];
 export const MATERIALS = { skin: 0, eyes: 1, nose: 2, claws: 3, teeth: 4, mouth: 5 };
 
+// Tone curves, with the exposure each needs: Tony compresses bright colours more, so it is fed a brighter picture.
+const CURVES = { tony: { id: 1, goal: 1.6, lift: 1.35 }, neutral: { id: 0, goal: .92, lift: 1.2 } };
 const HDR_TOP = 2; // brightest highlight on an HDR screen, in units of normal white
 export const DEFAULTS = {
   length: 1.15, density: .8, thickness: 1, undercoat: .5, mane: 1, clumping: .62, lift: .26, curl: .08, droop: .22, wind: 0,
@@ -14,7 +16,7 @@ export const DEFAULTS = {
   base: '#77716d', mark: '#1d1a1b', paleColor: '#cbc3b7', under: '#57504c', eye: '#d98f1f',
   keyAz: 38, keyEl: 42, keyPower: 2.5, keyColor: '#fff5e8', keySoft: .4,
   rimAz: 205, rimEl: 32, rimPower: 2.1, rimColor: '#cfdeff',
-  env: 'studio', envPower: 1, envTurn: 0, exposure: 1, auto: 1,
+  env: 'studio', envPower: 1, envTurn: 0, exposure: 1, auto: 1, curve: 'tony',
 };
 // Surroundings: [top, middle, ground, glow colour, glow direction (az, el, tightness), backdrop low, backdrop high, floor]
 export const ENVIRONMENTS = {
@@ -70,6 +72,8 @@ export class FurRenderer {
     this.postUbo = d.createBuffer({ size: 32, usage: 72 }); this.bBins = d.createBuffer({ size: 256, usage: 128 }); this.bExposure = d.createBuffer({ size: 16, usage: 128 | 8 | 4 }); this.snap = true;
     const table = d.createTexture({ size: [TABLE.width, TABLE.height], format: 'rgba16float', usage: 6 });
     d.queue.writeTexture({ texture: table }, toHalf(scatterTable()), { bytesPerRow: TABLE.width * 8 }, [TABLE.width, TABLE.height]);
+    const tony = d.createTexture({ size: [48, 48, 48], dimension: '3d', format: 'rgb9e5ufloat', usage: 6 }), got = await fetch('tony.bin'); if (!got.ok) throw new FurError('load', `tony.bin: ${got.status}`);
+    d.queue.writeTexture({ texture: tony }, await got.arrayBuffer(), { bytesPerRow: 192, rowsPerImage: 48 }, [48, 48, 48]); this.vTony = tony.createView();
     this.scatter = { 10: table.createView(), 11: d.createSampler({ magFilter: 'linear', minFilter: 'linear' }) };
     this.keyMap = this.#depth(2048); this.rimMap = this.#depth(1024);
     const U = BATCH, idx = segs => { const v = (segs + 1) * 2, a = []; for (let s = 0; s < U; s++) for (let k = 0; k < segs; k++) { const b = s * v + k * 2; a.push(b, b + 1, b + 2, b + 2, b + 1, b + 3); } return a; };
@@ -208,8 +212,8 @@ export class FurRenderer {
     v(P[0], P[5], this.nUnder * share, this.nGuard * share); v(this.layers, share / Math.max(quality, .01), 0, 0);
     this.device.queue.writeBuffer(this.ubo, 0, u);
     // exposure settles within half a second, and in time for the last frame of a view that rests
-    const dt = Math.max(0, time - (this.lastTime ?? time)); this.lastTime = time; if (this.snap) this.device.queue.writeBuffer(this.bExposure, 0, new Float32Array(4)); this.snap = false;
-    this.device.queue.writeBuffer(this.postUbo, 0, new Float32Array([s.exposure, 1, this.hdr ? HDR_TOP : 1, 0, s.auto, Math.max(.12, 1 - Math.exp(-6 * dt)), 0, 0]));
+    const dt = Math.max(0, time - (this.lastTime ?? time)); this.lastTime = time; const curve = CURVES[s.curve] ?? CURVES.tony; if (this.snap || this.lastCurve !== curve) this.device.queue.writeBuffer(this.bExposure, 0, new Float32Array(4)); this.snap = false; this.lastCurve = curve;
+    this.device.queue.writeBuffer(this.postUbo, 0, new Float32Array([s.exposure, 1, this.hdr ? HDR_TOP : 1, curve.id, s.auto, Math.max(.12, 1 - Math.exp(-6 * dt)), curve.goal, curve.lift]));
   }
   #targets() {
     const w = this.canvas.width, h = this.canvas.height; if (this.tw === w && this.th === h) return;
@@ -220,7 +224,7 @@ export class FurRenderer {
     [this.vMs, this.vZ, this.vOne, this.vAcc] = this.tex.map(t => t.createView());
     this.gAcc = this.device.createBindGroup({ layout: this.pAcc.getBindGroupLayout(0), entries: [{ binding: 0, resource: this.vOne }] });
     const bind = (p, ...b) => this.device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: b.map(([binding, r]) => ({ binding, resource: r instanceof GPUBuffer ? { buffer: r } : r })) });
-    this.gShow = bind(this.pShow, [0, this.vAcc], [1, this.postUbo], [2, this.bExposure]);
+    this.gShow = bind(this.pShow, [0, this.vAcc], [1, this.postUbo], [2, this.bExposure], [3, this.vTony], [4, this.scatter[11]]);
     this.gMeasure = bind(this.cMeasure, [0, this.vAcc], [2, this.bBins]); this.gSettle = bind(this.cSettle, [1, this.postUbo], [2, this.bBins], [3, this.bExposure]);
   }
 

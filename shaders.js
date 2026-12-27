@@ -644,12 +644,11 @@ struct F { @location(0) c: vec4f, @builtin(frag_depth) z: f32 };
 // so black fur stays black and moonlight stays dim.
 export const METER = /* wgsl */`
 @group(0) @binding(0) var src: texture_2d<f32>;
-@group(0) @binding(1) var<uniform> k: array<vec4f, 2>; // [1]: share of auto-exposure, step toward the goal, -, -
+@group(0) @binding(1) var<uniform> k: array<vec4f, 2>; // [1]: share of auto-exposure, step toward the goal, goal, lift
 @group(0) @binding(2) var<storage, read_write> bins: array<atomic<u32>, 64>;
 @group(0) @binding(3) var<storage, read_write> state: vec4f; // exposure, 1 once it has been set, bright level, -
 const BRIGHT = .9;    // how much of the creature is darker than the level that is metered
-const GOAL = .92;     // where that level should land, 1 being the brightest a normal screen shows
-const LIFT = 1.2;     // the most a dark picture is brightened
+// goal: where that level should land before the tone curve. lift: the most a dark picture is brightened.
 @compute @workgroup_size(8, 8) fn measure(@builtin(global_invocation_id) id: vec3u) {
   let size = textureDimensions(src); let s = textureLoad(src, vec2u((vec2f(id.xy) + .5) / 128. * vec2f(size)), 0);
   if (s.a < .9) { return; } let p = max(s.r, max(s.g, s.b)); let v = p / max(1. - p, .002);
@@ -659,16 +658,18 @@ const LIFT = 1.2;     // the most a dark picture is brightened
   var n: array<f32, 64>; var all = 0.; for (var i = 0; i < 64; i++) { n[i] = f32(atomicExchange(&bins[i], 0u)); all += n[i]; }
   if (all < 30.) { if (state.y == 0.) { state.x = 1.; } return; } // the creature is out of the picture
   var i = 0; var sum = 0.; while (i < 63 && sum + n[i] < all * BRIGHT) { sum += n[i]; i++; }
-  let level = exp2((f32(i) + (all * BRIGHT - sum) / max(n[i], 1.) - 40.) / 4.); let want = GOAL / level;
-  let goal = pow(want / pow(1. + pow(want / LIFT, 4.), .25), k[1].x);
+  let level = exp2((f32(i) + (all * BRIGHT - sum) / max(n[i], 1.) - 40.) / 4.); let want = k[1].z / level;
+  let goal = pow(want / pow(1. + pow(want / k[1].w, 4.), .25), k[1].x);
   state = vec4f(select(goal, state.x * pow(goal / state.x, k[1].y), state.y > 0.), 1., level, 0.);
 }
 `;
 
 export const POST = /* wgsl */`
 @group(0) @binding(0) var src: texture_2d<f32>;
-@group(0) @binding(1) var<uniform> k: array<vec4f, 2>; // [0]: exposure, vignette, brightest level the screen shows (1 = normal white), -
+@group(0) @binding(1) var<uniform> k: array<vec4f, 2>; // [0]: exposure, vignette, brightest level the screen shows (1 = normal white), 1 for Tony McMapface
 @group(0) @binding(2) var<storage, read> auto_: vec4f;
+@group(0) @binding(3) var lut: texture_3d<f32>;
+@group(0) @binding(4) var smooth_: sampler;
 struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
 @vertex fn vs(@builtin(vertex_index) i: u32) -> V { let p = vec2f(f32(i & 1u) * 4. - 1., f32(i >> 1u) * 4. - 1.); return V(vec4f(p, 0., 1.), p); }
 @fragment fn copy(i: V) -> @location(0) vec4f { return textureLoad(src, vec2i(i.pos.xy), 0); }
@@ -680,9 +681,12 @@ fn tone(c0: vec3f, top: f32) -> vec3f {
   let np = top - room * room / (p + room - .76); c *= np / p;
   return mix(c, vec3f(np), 1. - 1. / (.15 * (p - np) + 1.));
 }
+// Tony McMapface by Tomasz Stachowiak: eases bright colours toward white the way the eye sees them. Dark colours pass almost unchanged,
+// so scaling by the screen's brightest level gives the same curve with a higher white.
+fn tony(c: vec3f, top: f32) -> vec3f { let s = c / top; return textureSampleLevel(lut, smooth_, s / (s + 1.) * (47. / 48.) + .5 / 48., 0.).rgb * top; }
 @fragment fn show(i: V) -> @location(0) vec4f {
   let s = textureLoad(src, vec2i(i.pos.xy), 0).rgb; var c = s / max(1. - max(s.r, max(s.g, s.b)), .002);
-  c *= k[0].x * auto_.x * (1. - k[0].y * dot(i.uv, i.uv) * .28); c = max(tone(c, k[0].z), vec3f(0.));
+  c *= k[0].x * auto_.x * (1. - k[0].y * dot(i.uv, i.uv) * .28); if (k[0].w > .5) { c = tony(max(c, vec3f(0.)), k[0].z); } else { c = max(tone(c, k[0].z), vec3f(0.)); }
   c = select(1.055 * pow(c, vec3f(1. / 2.4)) - .055, c * 12.92, c < vec3f(.0031308));
   let n = fract(sin(dot(i.pos.xy, vec2f(12.9898, 78.233))) * 43758.5453) - .5;
   return vec4f(c + n / 255., 1.);

@@ -17,7 +17,7 @@ function read(o) { // accepts a saved design, or the older text that held only b
   const range = Object.fromEntries(Object.values(PANES).flat().filter(r => r[0] === 's').map(r => [r[1], r]));
   for (const k in LOOK) { const v = l?.[k], d = LOOK[k]; if (typeof v !== typeof d) continue;
     if (typeof v === 'number') { if (Number.isFinite(v)) out.look[k] = range[k] ? Math.min(range[k][4], Math.max(range[k][3], v)) : v; }
-    else if (d[0] === '#' ? /^#[0-9a-f]{6}$/i.test(v) : k === 'env' ? Object.hasOwn(ENVIRONMENTS, v) : v.length < 20) out.look[k] = v; }
+    else if (d[0] === '#' ? /^#[0-9a-f]{6}$/i.test(v) : k === 'env' ? Object.hasOwn(ENVIRONMENTS, v) : k === 'curve' ? ['tony', 'neutral'].includes(v) : v.length < 20) out.look[k] = v; }
   return n ? out : null;
 }
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(snap())); } catch {} $('undo').disabled = !past.length; $('redo').disabled = !future.length; };

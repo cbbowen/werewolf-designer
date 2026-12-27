@@ -41,6 +41,7 @@ export const PANES = {
     ['h', 'Grooming'], ['s', 'clumping', 'Clumping', 0, 1, pc], ['s', 'lift', 'Lift off the skin', 0, .8, pc], ['s', 'droop', 'Weight', 0, .8, pc], ['s', 'curl', 'Curl', 0, 1, pc], ['s', 'wind', 'Wind', 0, 1, pc],
     ['h', 'Shine'], ['s', 'sheen', 'Sheen', 0, 3, tx], ['s', 'second', 'Second highlight', 0, 3, tx], ['s', 'warmth', 'Second highlight warmth', 0, 1, pc], ['s', 'tilt', 'Highlight spacing', 0, 12, x1], ['s', 'glints', 'Glints', 0, 1, pc], ['s', 'roughness', 'Roughness', .2, .7, pc], ['s', 'glow', 'Light through hair', 0, 2.5, tx]],
   Light: [['h', 'Surroundings'], ['choice', 'env', { studio: 'Studio', moonlight: 'Moonlight', dusk: 'Dusk', overcast: 'Overcast', bloodmoon: 'Blood moon' }], ['s', 'envPower', 'Strength', 0, 3, tx], ['s', 'envTurn', 'Turn', -180, 180, deg], ['s', 'exposure', 'Exposure', .3, 2.5, tx], ['s', 'auto', 'Auto exposure', 0, 1, pc],
+    ['h', 'Tone curve'], ['choice', 'curve', { tony: 'Tony McMapface', neutral: 'Neutral' }],
     ['h', 'Key light'], ['colors', { keyColor: 'Colour' }], ['s', 'keyPower', 'Strength', 0, 8, x1], ['s', 'keyAz', 'Around', -180, 180, deg], ['s', 'keyEl', 'Height', 2, 88, deg], ['s', 'keySoft', 'Shadow softness', 0, 1, pc],
     ['h', 'Rim light'], ['colors', { rimColor: 'Colour' }], ['s', 'rimPower', 'Strength', 0, 10, x1], ['s', 'rimAz', 'Around', 0, 360, deg], ['s', 'rimEl', 'Height', 2, 88, deg]]
 };

@@ -42,7 +42,12 @@ Light scattered between many hairs is not part of the paper's model, and it is m
 
 The lamps are the same for every coat, and the picture is exposed for the creature, as a camera would. After each frame, `METER` in `shaders.js` sorts the brightness of the creature's pixels (not the backdrop's) and picks an exposure that puts the bright parts just below white. It darkens as much as a pale coat needs but brightens by at most ×1.2, so black fur stays black and moonlight stays dim. The Exposure slider under Light works on top of this, and Auto exposure turns it down or off.
 
-Everything is computed in high dynamic range and brought into the screen's range at the end (`tone`). On an HDR screen, the menu offers an HDR switch that lets highlights go up to twice as bright as normal white. It is off by default.
+Everything is computed in high dynamic range and brought into the screen's range at the end by a tone curve, chosen under Light:
+
+- Tony McMapface, the default, is [Tomasz Stachowiak's curve](https://github.com/h3r2tic/tony-mc-mapface), made for looks. Bright colours ease toward white with their hue kept. `tony.bin` is its lookup table (licence in `tony-LICENSE.txt`).
+- Neutral, after Khronos PBR Neutral, stays closest to the picked coat colours and has more contrast.
+
+Tony compresses bright colours more, so auto-exposure aims higher for it (`CURVES` in `fur.js`). On an HDR screen, the menu offers an HDR switch that lets highlights go up to twice as bright as normal white. It is off by default. The Tony table is made for normal screens, so for HDR the same curve is stretched to the higher white.
 
 ## Fur layers
 
