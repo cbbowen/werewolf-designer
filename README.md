@@ -40,7 +40,9 @@ A hair never sends out more light than it receives, at any setting. `hairLobes` 
 
 Light scattered between many hairs is not part of the paper's model, and it is most of what makes pale fur pale. `wander` in `shaders.js` is a formula fitted to a photon simulation of deep fur (`tools/light/simulate.py`). Hairs a little below the surface come out brighter than the ones on top, and in the simulation thick fur under even light returns the coat colour. Coats darker than mid grey blend over to an older, simpler term, `SOFT`, whose strength is chosen by eye.
 
-Pale fur returns far more light than dark fur, so `fur.js` turns the lamps on the creature down for pale coats, as a photographer would (`dim`). The stage doesn't change.
+The lamps are the same for every coat, and the picture is exposed for the creature, as a camera would. After each frame, `METER` in `shaders.js` sorts the brightness of the creature's pixels (not the backdrop's) and picks an exposure that puts the bright parts just below white. It darkens as much as a pale coat needs but brightens by at most ×1.2, so black fur stays black and moonlight stays dim. The Exposure slider under Light works on top of this, and Auto exposure turns it down or off.
+
+Everything is computed in high dynamic range and brought into the screen's range at the end (`tone`). On an HDR screen, the menu offers an HDR switch that lets highlights go up to twice as bright as normal white. It is off by default.
 
 ## Fur layers
 
