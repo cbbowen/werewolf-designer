@@ -48,6 +48,10 @@ The fur combines three things, all in `shaders.js` and driven from `fur.js`:
 - Strands (`STRAND`): each is a ribbon that carries five separate hairs with their own width, length, lean and tone. `FINE` sets the number, and must match in both files
 - Choosing what to draw (`CULL`): when the camera or fur changes, a compute pass lists the strands that are in the picture and not behind the body. Far away it keeps fewer and draws them wider (`share`)
 
+## Fur tufts
+
+Under Fur, Tufts: a chest line that runs from the ruff to a tuft at the foot of the chest, a treasure trail, armpit tufts and the crotch fluff. ×0 turns off all but the crotch fluff. `_bakeTufts` in `werewolf-model.js` marks where the first three grow on the sculpted model, and other base models share its vertices. `setTufts` sets their fur length and writes how far each spot belongs to a tuft into `position.w`, which `pattern` in `shaders.js` uses to give them the crotch's coat colour in every pattern.
+
 ## Running it locally
 
 There is no build step. Serve this folder over http and open it:

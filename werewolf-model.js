@@ -128,14 +128,14 @@ export class WerewolfModel {
       for (let k = 0; k < 3; k++) A.rest[i * 4 + k] = raw.rest[i * 3 + k];
       A.uv[i * 2] = raw.uv[i * 2] / 65535; A.uv[i * 2 + 1] = raw.uv[i * 2 + 1] / 65535;
       for (let k = 0; k < 4; k++) { A.regionsA[i * 4 + k] = raw.regions[i * 16 + k]; A.regionsB[i * 4 + k] = raw.regions[i * 16 + 4 + k]; A.regionsC[i * 4 + k] = raw.regions[i * 16 + 8 + k]; A.regionsD[i * 4 + k] = raw.regions[i * 16 + 12 + k]; }
-      A.normal[i * 4 + 3] = raw.ao[i] / 255; A.groom[i * 4 + 3] = raw.furLength[i] / 1000; A.position[i * 4 + 3] = 1;
+      A.normal[i * 4 + 3] = raw.ao[i] / 255; A.groom[i * 4 + 3] = raw.furLength[i] / 1000; A.position[i * 4 + 3] = 0;
     }
     this.params = { ...DEFAULTS }; this._eff = {}; this.version = 0; this._dirty = true; this._morphed = new Float32Array(n * 3); this._wn = new Float32Array(H.weldCount * 3);
     this.pose = 'stand'; this.flipped = false; this._mix = 1; this._from = this._now = REST; this._t = new Float32Array(n * 3);
     const bn = i => { let w = 0; for (let k = i * 6; k < i * 6 + 6; k++) if (raw.bones[k] === 12 || raw.bones[k] === 20) w += raw.weights[k]; return w > 60; }; this._fingers = bakeFingers(A.rest, n, bn);
     const on = (...b) => { const o = []; for (let i = 0; i < n; i++) { let w = 0; for (let k = i * 6; k < i * 6 + 6; k++) if (b.includes(raw.bones[k])) w += raw.weights[k]; if (w > 200) o.push(i); } return Uint32Array.from(o); };
     this._soles = on(16, 24).filter(i => !raw.part[i]); this._palms = [on(12), on(20)]; this._by = Array.from({ length: 25 }, () => []); for (let i = 0; i < n; i++) if (!raw.part[i] || raw.bones[i * 6] >= 9) this._by[raw.bones[i * 6]].push(i); // vertices by the bone that moves them most
-    this._bakeHead(); this._bakeGroom(raw.groom); this._canon = A.rest; this._own = { rest: A.rest, joints: JOINT, hand: 1, tail: 1, middle: BASE, low: LOW }; this.base = this._own; this.update();
+    this._bakeHead(); this._bakeGroom(raw.groom); this._canon = A.rest; this._own = { rest: A.rest, joints: JOINT, hand: 1, tail: 1, middle: BASE, low: LOW }; this.base = this._own; this.tufts = { fluff: 1, chest: 0, trail: 0, pits: 0 }; this.update(); this._bakeTufts();
   }
 
   /** Read another base model: the same vertices in other places, with its own joints (see README.md). */
@@ -157,12 +157,37 @@ export class WerewolfModel {
   }
   mixPose(t) { t = cl(t, 0, 1); if (t !== this._mix) { this._mix = t; this._dirty = true; } return this; }
 
-  /** Length of the crotch fluff, 1 = as groomed. Other fur is untouched. */
-  setFluff(v) {
-    if (!Number.isFinite(v) || v === this.fluff) return this; this.fluff = v; const { groom: G, regionsD: D } = this.arrays;
-    this._fur ??= G.filter((_, i) => i % 4 === 3);
-    for (let i = 0; i < this.vertexCount; i++) { const w = D[i * 4 + 2] / 255; if (w) G[i * 4 + 3] = this._fur[i] * (1 + (v - 1) * w); }
+  /** Fur tufts. fluff: crotch, 1 = as groomed. chest, trail, pits: 0 = none, 1 = full. Other fur is untouched. */
+  setTufts(values) {
+    const T = this.tufts, now = { ...T }; for (const k in T) if (Number.isFinite(values[k])) now[k] = Math.max(0, values[k]);
+    if (Object.keys(T).every(k => now[k] === T[k])) return this; this.tufts = now;
+    const { groom: G, regionsD: D, position: P } = this.arrays; this._fur ??= G.filter((_, i) => i % 4 === 3);
+    for (let i = 0; i < this.vertexCount; i++) { const w = D[i * 4 + 2] / 255; if (w) G[i * 4 + 3] = this._fur[i] * (1 + (now.fluff - 1) * w); }
+    // each added tuft: vertex, how much it belongs to the tuft, fur length there. position.w tells the coat how far to take the crotch's colour
+    for (const list of Object.values(this._tufts)) for (let k = 0; k < list.length; k += 3) { const i = list[k]; P[i * 4 + 3] = 0; if (!D[i * 4 + 2]) G[i * 4 + 3] = this._fur[i]; }
+    for (const [name, list] of Object.entries(this._tufts)) if (now[name]) for (let k = 0; k < list.length; k += 3) {
+      const i = list[k], w = list[k + 1] * sst(0, .3, now[name]), o = i * 4 + 3; P[o] = Math.max(P[o], Math.min(1, w * 1.6)); G[o] += Math.max(0, list[k + 2] * now[name] - G[o]) * w;
+    }
     this._dirty = true; return this;
+  }
+
+  // where the added tufts grow, measured on the sculpted model; other base models share its vertices
+  _bakeTufts() {
+    const { rest: R, normal: N } = this.arrays, out = { chest: [], trail: [], pits: [] }, mix = (a, b, t) => a + (b - a) * t;
+    for (let i = 0; i < this.vertexCount; i++) {
+      if (this.part[i]) continue; const x = Math.abs(R[i * 4]), y = R[i * 4 + 1], z = R[i * 4 + 2];
+      if (z > .05 && x < .14 && y > 1.0 && y < 1.95) {
+        // from the ruff down the breastbone to a tuft at the foot of the chest muscles
+        const h = mix(.034, .075, sst(1.64, 1.86, y)), line = sst(h * 1.8, h * .5, x) * sst(1.94, 1.82, y) * sst(1.53, 1.57, y), tuft = sst(1, .25, Math.hypot(x / .115, (y - 1.575) / .1)), w = Math.max(line, tuft);
+        if (w > .004) out.chest.push(i, w, mix(.1, .2, tuft));
+        // from the crotch fluff to a point just above the navel
+        const up = cl((y - 1.14) / .27, 0, 1), g = mix(.085, .024, Math.sqrt(up)), t = sst(g * 1.7, g * .5, x) * sst(1.06, 1.14, y) * sst(1.43, 1.37, y);
+        if (t > .004) out.trail.push(i, t, mix(.13, .085, up));
+      }
+      // the hollow between the arm and the ribs
+      const w = sst(1, .3, Math.hypot((x - .355) / .105, (y - 1.69) / .105, (z - .01) / .14)) * sst(.35, -.25, N[i * 4 + 1]); if (w > .004) out.pits.push(i, w, .14);
+    }
+    this._tufts = out;
   }
 
   // ---- bake once: head-space coordinates and falloff masks for every vertex the face sliders can touch
