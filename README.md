@@ -29,12 +29,24 @@ Every base model uses the vertices, skin weights, regions and fur of `werewolf.b
 Each hair is shaded after Marschner et al. 2003, *Light Scattering from Human Hair Fibers*. Light that reflects off the surface makes the first highlight, in the lamp's colour. Light that bounces once inside the hair makes the second, in the hair's colour and nearer the tip. Light that passes straight through makes backlit edges glow. These settings under Fur, Shine control it:
 
 - Sheen: strength of both highlights
-- Second highlight: strength of the coloured one. ×1.00 is what the paper's model gives; the default is ×2.00 so that it shows through the soft light scattered between hairs
+- Second highlight: strength of the coloured one. ×1.00, the default, is what the paper's model gives
 - Second highlight warmth: at 0% the second highlight takes the coat's own colour, so a grey coat gives a grey one. At 100% it takes the red-gold of light that has passed through natural dark pigment (eumelanin)
 - Highlight spacing: tilt of the hair's scales in degrees, which moves the two apart. The paper gives 5 to 10 for human hair
 - Glints: how oval the hairs are, which varies the second highlight from hair to hair
 
-Light scattered between many hairs is not part of that model. It is a simple added term, `SOFT` in `shaders.js`.
+- Light through hair: below ×1.00 it dims the light that passes through. Above, it makes the hair clearer, so more of the light gets through but never more than arrived
+
+A hair never sends out more light than it receives, at any setting. `hairLobes` works out the share of each lamp's light that the two highlights take, and only the rest can pass through or scatter softly. So turning a highlight up takes light from the glow. `tests/energy.mjs` measures this for the whole body: it adds up the light sent in all directions and divides by the light that arrived.
+
+Light scattered between many hairs is not part of the paper's model. It is a simple added term, `SOFT` in `shaders.js`: it follows the light budget, but its strength is chosen by eye.
+
+## Fur layers
+
+The fur combines three things, all in `shaders.js` and driven from `fur.js`:
+
+- Undercoat (`DOWN`): 1 to 7 see-through copies of the skin, each a little higher and leaning with the fur, cut by fine noise fixed to the skin. It reads as dense down and hides the skin between strands. The number of layers follows the quality step and the camera distance
+- Strands (`STRAND`): each is a ribbon that carries five separate hairs with their own width, length, lean and tone. `FINE` sets the number, and must match in both files
+- Choosing what to draw (`CULL`): when the camera or fur changes, a compute pass lists the strands that are in the picture and not behind the body. Far away it keeps fewer and draws them wider (`share`)
 
 ## Running it locally
 

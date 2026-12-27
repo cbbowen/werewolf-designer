@@ -18,6 +18,8 @@ struct Globals {
   range: vec4f,      // key shadow depth range (m), rim range, shadow strand width, -
   tint: vec4f,       // pull of the second highlight toward pigment colour, -, -, -
   gloss: vec4f,      // scale tilt (radians), second highlight, index shift and swing of oval hairs
+  view: vec4f,       // lens x, lens y, undercoat strands to draw, guard strands to draw
+  soft: vec4f,       // undercoat layers, density, -, -
 };
 
 fn hash11(n: u32) -> f32 { var x = n * 747796405u + 2891336453u; x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u; return f32((x >> 22u) ^ x) / 4294967295.0; }
@@ -48,6 +50,11 @@ fn env(d: vec3f, rough: f32) -> vec3f {
     + g.envGlow.rgb * exp((dot(d, g.envDir.xyz) - 1.) * k) * mix(1., .35, rough);
 }
 // HDR values are squeezed before MSAA resolve and expanded in the final pass, which keeps bright hairs smooth.
+// Strands: how wide a ribbon is, and the share of them worth drawing at a distance. Below about a pixel wide,
+// fewer and wider ribbons look the same, so distant fur costs less.
+const RIBBON = .0027;
+// the lower quality steps already draw few, wide ribbons, so they are thinned less or not at all
+fn share(dist: f32) -> f32 { return clamp(RIBBON * g.fur2.x / (dist * g.cam.w * 1.1), clamp(.45 * pow(g.hair.w / 1.13, 1.6), .45, 1.), 1.); }
 fn squeeze(c0: vec3f) -> vec3f {
   // Drop NaN and infinity by their bits (compilers may drop float checks): one bad pixel would stick in the frame blend.
   let bad = (bitcast<vec3u>(c0) & vec3u(0x7f800000u)) == vec3u(0x7f800000u);
@@ -220,6 +227,12 @@ fn bend(r: Root, len: f32, r1: f32, r2: f32, spread: f32) -> Curve {
   strandsOut[o + 2u] = vec4u(bitcast<vec3u>(pt), packc(ct * tone));
   strandsOut[o + 3u] = vec4u(octE(r.n), pack4x8unorm(vec4f(r.ao, relH, r1, select(.0, 1., guard))), bitcast<u32>(len), bitcast<u32>(wid));
 }
+// Coat colour at every vertex, for the undercoat layers.
+@compute @workgroup_size(64) fn skinPass(@builtin(global_invocation_id) id: vec3u) {
+  let v = id.x; if (v >= arrayLength(&fixed_)) { return; }
+  let f = fixed_[v]; let k = pattern(f.rest, nrm[v].xyz, unpack4x8unorm(f.ra), unpack4x8unorm(f.rb), unpack4x8unorm(f.rc), unpack4x8unorm(f.rd), .5, .5);
+  strandsOut[v] = vec4u(packc(k.root), packc(k.mid), 0u, 0u);
+}
 fn q0(r: Root) -> f32 { return max(r.len / max(g.fur.x, .2), .002); }
 fn packc(c: vec3f) -> u32 { return pack4x8unorm(vec4f(sqrt(clamp(c, vec3f(0.), vec3f(1.))), 1.)); }
 `;
@@ -229,9 +242,10 @@ const STRAND_FETCH = /* wgsl */`
 @group(0) @binding(1) var<storage, read> strands: array<vec4u>;
 override SEGS: u32 = 5u;
 struct Pt { p: vec3f, T: vec3f, t: f32, len: f32, wid: f32, n: vec3f, misc: vec4f, o: u32, id: u32, side: f32 };
-fn point(vid: u32, inst: u32) -> Pt {
+fn slot(vid: u32, inst: u32) -> u32 { return inst * 32u + vid / ((SEGS + 1u) * 2u); }
+fn point(vid: u32, id: u32) -> Pt {
   let vps = (SEGS + 1u) * 2u;
-  var q: Pt; q.id = inst * 32u + vid / vps; q.o = q.id * 4u;
+  var q: Pt; q.id = id; q.o = id * 4u;
   let v = vid % vps; q.t = f32(v >> 1u) / f32(SEGS); q.side = f32(v & 1u) * 2. - 1.;
   let d = strands[q.o + 3u];
   let a = bitcast<vec3f>(strands[q.o].xyz); let b = bitcast<vec3f>(strands[q.o + 1u].xyz); let c = bitcast<vec3f>(strands[q.o + 2u].xyz);
@@ -257,7 +271,7 @@ fn point(vid: u32, inst: u32) -> Pt {
 export const SHADOW = COMMON + STRAND_FETCH + /* wgsl */`
 override RIM: bool = false;
 @vertex fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst: u32) -> @builtin(position) vec4f {
-  let q = point(vid, inst); let L = select(g.keyDir.xyz, g.rimDir.xyz, RIM);
+  let q = point(vid, slot(vid, inst)); let L = select(g.keyDir.xyz, g.rimDir.xyz, RIM);
   if (q.len < .0005) { return vec4f(2., 2., 2., 1.); }
   let side = safeN(cross(q.T, L)) * q.side * .5 * .0011 * q.wid * g.range.z * g.fur2.x * (1. - q.t * .7);
   let w = vec4f(q.p + side, 1.); return select(g.keyVp * w, g.rimVp * w, RIM);
@@ -268,6 +282,12 @@ export const SHADOW_BODY = COMMON + /* wgsl */`
 @group(0) @binding(1) var<storage, read> pos: array<vec4f>;
 override RIM: bool = false;
 @vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f { let w = vec4f(pos[v].xyz, 1.); return select(g.keyVp * w, g.rimVp * w, RIM); }
+`;
+
+export const DEPTH = COMMON + /* wgsl */`
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var<storage, read> pos: array<vec4f>;
+@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f { return g.vp * vec4f(pos[v].xyz, 1.); }
 `;
 
 const LIGHT = /* wgsl */`
@@ -308,7 +328,8 @@ fn around(phi: f32, index: f32) -> vec4f {
   let uv = vec2f(phi / 3.14159, (index - ${TABLE.low.toFixed(3)}) / ${(TABLE.high - TABLE.low).toFixed(3)});
   return textureSampleLevel(scatterMap, scatterSmp, (clamp(uv, vec2f(0.), vec2f(1.)) * (vec2f(${TABLE.width}., ${TABLE.height}.) - 1.) + .5) / vec2f(${TABLE.width}., ${TABLE.height}.), 0.);
 }
-struct Fibre { T: vec3f, V: vec3f, Vp: vec3f, sv: f32, av: f32, axis: vec3f, sigma: vec3f, deep: vec3f, rough: f32 };
+struct Fibre { T: vec3f, V: vec3f, Vp: vec3f, sv: f32, av: f32, axis: vec3f, sigma: vec3f, deep: vec3f, twice: vec3f, rough: f32 };
+struct Lobes { c: vec3f, left: vec3f }; // light sent to the viewer, and the share of the lamp left to scatter softly
 // What stays the same for every lamp. roll turns the hair's oval cross-section about its own axis.
 fn fibre(V: vec3f, T: vec3f, n: vec3f, col: vec3f, rough: f32, roll: f32) -> Fibre {
   var f: Fibre; f.T = T; f.V = V; f.sv = clamp(dot(T, V), -1., 1.); f.av = asin(f.sv); f.Vp = safeN(V - f.sv * T);
@@ -316,11 +337,17 @@ fn fibre(V: vec3f, T: vec3f, n: vec3f, col: vec3f, rough: f32, roll: f32) -> Fib
   // What the hair absorbs per radius of path. TRT crosses the hair twice, so it shows the pigment most. A grey coat has
   // no hue of its own to show, but its hairs are dark because of eumelanin, which lets red through best (Chiang 2016).
   f.sigma = -log(col) * .125; f.rough = rough;
-  f.deep = mix(f.sigma, dot(f.sigma, vec3f(.3, .59, .11)) * vec3f(.42, .97, 1.95), g.tint.x); return f;
+  f.deep = mix(f.sigma, dot(f.sigma, vec3f(.3, .59, .11)) * vec3f(.42, .97, 1.95), g.tint.x); f.twice = exp(-f.deep * 8.); return f;
 }
-fn hairLobes(f: Fibre, L: vec3f, back: f32) -> vec3f {
+// A hair never sends out more light than it gets, whatever the settings. "one" and "two" are the shares of
+// a lamp's light that the highlights take, measured by summing them over all directions; they grow as light runs along the hair.
+// What passes through can only use the rest, so turning a highlight up takes light from the glow instead of adding any.
+fn hairLobes(f: Fibre, L: vec3f) -> Lobes {
   let sl = clamp(dot(f.T, L), -1., 1.); let al = asin(sl);
   let cd = max(cos(.5 * (f.av - al)), .2);               // cosine of the difference angle
+  let cl = sqrt(max(1. - sl * sl, .0001));
+  let one = .07 / (cl * sqrt(sqrt(cl))) * g.hair.y; let two = .056 / cl * g.hair.y * g.gloss.y * f.twice;
+  let fit = min(vec3f(1.), .95 / max(one + two, vec3f(1e-4))); let left = max(1. - (one + two) * fit, vec3f(0.));
   let Lp = safeN(L - sl * f.T); let cphi = clamp(dot(Lp, f.Vp), -1., 1.); let phi = acos(cphi);
   let s = f.av + al;                                      // twice the half angle; positive leans toward the tip
   let b = f.rough * f.rough; let tilt = g.gloss.x * 2.;   // widths and shifts below are doubled to match s
@@ -328,14 +355,15 @@ fn hairLobes(f: Fibre, L: vec3f, back: f32) -> vec3f {
   let mR = gauss(b, s + tilt); let mTT = gauss(b * .5 + .08, s - tilt * .5); let mTRT = gauss(b * 2., s - tilt * 1.5);
   let index = sqrt(1.55 * 1.55 - 1. + cd * cd) / cd;      // Bravais index: 1.55 seen from a slant
   let ch = sqrt(.5 + .5 * cphi);
-  var o = vec3f(mR * .25 * ch * fres(sqrt(clamp(.5 + .5 * dot(f.V, L), 0., 1.))) * g.hair.y);
+  var o = fit * mR * .25 * ch * fres(sqrt(clamp(.5 + .5 * dot(f.V, L), 0., 1.))) * g.hair.y;
+  // "Light through hair" below 1 dims the glow. Above 1 it makes the hair clearer, which cannot pass 100%.
   let tt = around(phi, index);
-  o += mTT * tt.x * exp(-f.sigma * tt.z) * back;
+  o += mTT * tt.x * exp(-f.sigma * tt.z / max(g.hair.z, 1.)) * min(vec3f(min(g.hair.z, 1.)), left / (.88 + .14 * sl * sl));
   // an oval hair acts like one whose index changes as it turns, which moves the glints from hair to hair
   let h = dot(safeN(Lp + f.Vp + f.axis * 1e-4), f.axis); let c2 = 2. * h * h - 1.;
   let trt = around(phi, index + g.gloss.z + g.gloss.w * c2);
-  o += mTRT * trt.y * exp(-f.deep * trt.w) * g.hair.y * g.gloss.y;
-  return o / cd;
+  o += fit * mTRT * trt.y * exp(-f.deep * trt.w) * g.hair.y * g.gloss.y;
+  return Lobes(o * cl / (cd * cd), left);
 }
 // Light that has wandered between many hairs. The paper models one hair only, so this is added on top, and kept
 // low enough that the two highlights read. Lamp strengths leave out pi here, so the lobes above are multiplied by it.
@@ -346,24 +374,93 @@ fn hairScatter(L: vec3f, V: vec3f, T: vec3f, n: vec3f, col: vec3f, tr: f32) -> v
   let wrap = clamp((dot(fk, L) + .45) / 2.1, 0., 1.);
   let lum = max(dot(col, vec3f(.3, .59, .11)), .001);
   let tint = pow(clamp(col / lum, vec3f(.05), vec3f(4.)), vec3f((1. - tr) * .2));
-  return col * tint * mix(wrap, kaj * wrap * 1.5, .4);
+  return min(col * tint, vec3f(1.)) * mix(wrap, kaj * wrap * 1.5, .4);
 }
 `;
 
-export const STRAND = COMMON + STRAND_FETCH + LIGHT + HAIR + /* wgsl */`
+// Picks the strands worth drawing: in the picture, and not behind the body. Runs when the camera or the fur changes.
+// "sift" lists them, "tally" turns the counts into draw calls. Strands are drawn 32 at a time, so lists are padded.
+export const CULL = COMMON + /* wgsl */`
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var<storage, read> strands: array<vec4u>;
+@group(0) @binding(2) var<storage, read_write> seen: array<u32>;
+struct Args { count: atomic<u32>, n: u32, a: array<u32, 5>, pad: u32 };
+@group(0) @binding(3) var<storage, read_write> args: array<Args, 2>;
+@group(0) @binding(4) var bodyDepth: texture_depth_2d;
+override GUARD_START: u32 = 0u;
+fn hidden(p: vec3f, slack: f32) -> bool {
+  let toCam = g.cam.xyz - p; let q = g.vp * vec4f(p + toCam / length(toCam) * slack, 1.);
+  if (q.w < .05) { return false; }
+  let u = q.xy / q.w * vec2f(.5, -.5) + .5; if (any(u < vec2f(0.)) || any(u > vec2f(1.))) { return false; }
+  let size = vec2f(textureDimensions(bodyDepth)); let c = vec2i(u * size - .5); let top = vec2i(size) - 1;
+  var far = 0.; // the farthest of the four nearest samples, so edges stay on the safe side
+  for (var k = 0; k < 4; k++) { far = max(far, textureLoad(bodyDepth, clamp(c + vec2i(k & 1, k >> 1), vec2i(0), top), 0)); }
+  return q.z / q.w > far;
+}
+@compute @workgroup_size(64) fn sift(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) nw: vec3u) {
+  let id = gid.x + gid.y * nw.x * 64u; if (id * 4u >= arrayLength(&strands)) { return; }
+  let guard = id >= GUARD_START; let rank = select(id, id - GUARD_START, guard);
+  if (f32(rank) >= select(g.view.z, g.view.w, guard)) { return; }
+  let len = bitcast<f32>(strands[id * 4u + 3u].z); let a = bitcast<vec3f>(strands[id * 4u].xyz);
+  if (len < .0005 || hash11(id * 5u + 3u) > share(length(g.cam.xyz - a))) { return; } let m = bitcast<vec3f>(strands[id * 4u + 1u].xyz); let t = bitcast<vec3f>(strands[id * 4u + 2u].xyz);
+  // wind and curl move the tip, so everything gets a margin that grows with them
+  let loose = len * (.15 + .15 * g.fur.w + g.frame.y * .8) + .004;
+  let mid = (a + t) * .5; let q = g.vp * vec4f(mid, 1.); let reach = (length(t - a) * .5 + loose) * g.view.xy;
+  if (q.w < -len || any(abs(q.xy) > vec2f(q.w) + reach)) { return; }
+  if (hidden(a, .012) && hidden(m, loose) && hidden(t, loose)) { return; }
+  let s = u32(guard); let at = atomicAdd(&args[s].count, 1u); seen[select(0u, GUARD_START, guard) + at] = id;
+}
+@compute @workgroup_size(1) fn tally() {
+  for (var s = 0u; s < 2u; s++) {
+    let n = atomicLoad(&args[s].count); let full = (n + 31u) / 32u;
+    for (var k = n; k < full * 32u; k++) { seen[s * GUARD_START + k] = 0xffffffffu; }
+    args[s].a[1] = full; args[s].n = n;
+  }
+}
+`;
+
+const LIT = /* wgsl */`
+struct Lit { key: f32, rim: f32, occ: f32, high: f32 };
+// One hair under both lamps and the surroundings. shine: 0 leaves only the soft light, for the undercoat.
+fn shade(col: vec3f, T: vec3f, V: vec3f, n: vec3f, l: Lit, roll: f32, shine: bool) -> vec3f {
+  let deep = mix(.8, .38, clamp(dot(col, vec3f(.33)) * 1.6, 0., 1.)); // pale fur lets more light wander inside
+  var c = vec3f(0.); var fib: Fibre; if (shine) { fib = fibre(V, T, n, col, g.hair.x, roll); }
+  for (var k = 0; k < 2; k++) {
+    let key = k == 0; let L = select(g.rimDir.xyz, g.keyDir.xyz, key); let tr = select(l.rim, l.key, key); if (tr < .002) { continue; }
+    var s = SOFT * hairScatter(L, V, T, n, col, tr) * pow(tr, deep) * select(mix(.35, .8, l.high), mix(.45, 1., l.high), key);
+    if (shine) { let h = hairLobes(fib, L); s = s * h.left + h.c * tr * 3.14159 * select(.6, mix(.5, 1., l.occ), key); }
+    c += s * select(g.rimCol.rgb, g.keyCol.rgb, key);
+  }
+  let Nf = safeN(V - T * dot(T, V)); let N = safeN(mix(Nf, n, .65));
+  var gleam = 0.; if (shine) { gleam = min((fres(dot(N, V)) * .5 + .012) * g.hair.y * l.occ * l.occ * l.high, 1.); }
+  c += env(N, 1.) * col * pow(vec3f(l.occ), mix(vec3f(1.25), vec3f(.75), col)) * (1. - gleam);
+  if (shine) { c += env(reflect(-V, safeN(mix(Nf, n, .35))), .55) * gleam; }
+  return c;
+}
+// Where the four samples of a pixel sit, measured from its centre (fixed by the WebGPU standard)
+const SPOTS = array<vec2f, 4>(vec2f(-.125, -.375), vec2f(.375, -.125), vec2f(-.375, .125), vec2f(.125, .375));
+`;
+
+// Every strand is a ribbon that carries a wisp of FINE separate hairs, so the fur shows several times more hair than
+// it has geometry. Gaps between the hairs are cut out per sample, which antialiases them like real edges.
+export const STRAND = COMMON + STRAND_FETCH + LIGHT + HAIR + LIT + /* wgsl */`
+const FINE = 5.;
+@group(0) @binding(2) var<storage, read> seen: array<u32>;
+override FIRST: u32 = 0u;
 // Centroid sampling matters: at a pixel centre outside a thin hair, plain interpolation runs past the
 // hair's own range, and a slightly negative light value turns pow() into NaN on many graphics cards.
 struct V { @builtin(position) pos: vec4f, @location(0) @interpolate(perspective, centroid) w: vec3f, @location(1) @interpolate(perspective, centroid) T: vec3f, @location(2) @interpolate(perspective, centroid) n: vec3f,
-  @location(3) @interpolate(perspective, centroid) col: vec3f, @location(4) @interpolate(perspective, centroid) lit: vec4f, @location(5) @interpolate(flat) seed: u32, @location(6) @interpolate(perspective, centroid) cov: f32 };
+  @location(3) @interpolate(perspective, centroid) col: vec3f, @location(4) @interpolate(perspective, centroid) lit: vec4f, @location(5) @interpolate(flat) seed: u32, @location(6) @interpolate(perspective, centroid) cov: f32,
+  @location(7) at: vec2f }; // across the ribbon -1..1 and along it 0..1; not centroid, since samples are offset from the centre
 @vertex fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst: u32) -> V {
-  let q = point(vid, inst); var o: V;
-  if (q.len < .0005) { o.pos = vec4f(2., 2., 2., 1.); return o; }
+  let id = seen[FIRST + slot(vid, inst)]; var o: V;
+  if (id == 0xffffffffu) { o.pos = vec4f(2., 2., 2., 1.); return o; }
+  let q = point(vid, id);
   let toCam = g.cam.xyz - q.p; let dist = length(toCam); let view = toCam / dist;
-  let guard = q.misc.w > .5;
-  let taper = select(1. - .55 * q.t, (1. - pow(q.t, 1.7) * .86) * (.72 + .28 * smoothstep(0., .25, q.t)), guard);
-  let w = .0011 * q.wid * g.fur2.x * g.hair.w * taper;
+  let taper = mix(.55, 1., smoothstep(0., .3, q.t)) * (1. - .55 * q.t * q.t);
+  let w = RIBBON * q.wid * g.fur2.x * g.hair.w * taper / share(dist);
   let px = dist * g.cam.w * .75; let ww = max(w, px);
-  o.cov = min(w / px, 1.);
+  o.cov = min(w / px, 1.); o.at = vec2f(q.side, q.t);
   o.w = q.p + safeN(cross(q.T, view)) * q.side * ww * .5;
   o.pos = g.vp * vec4f(o.w, 1.); o.T = q.T; o.n = q.n;
   let c0 = unpack4x8unorm(strands[q.o].w).rgb; let c1 = unpack4x8unorm(strands[q.o + 1u].w).rgb; let c2 = unpack4x8unorm(strands[q.o + 2u].w).rgb;
@@ -375,30 +472,63 @@ struct V { @builtin(position) pos: vec4f, @location(0) @interpolate(perspective,
   o.seed = q.id;
   return o;
 }
+fn cell(at: vec2f) -> f32 { return clamp(floor((at.x * .5 + .5) * FINE), 0., FINE - 1.); }
+fn onHair(at: vec2f, seed: u32) -> bool {
+  let c = cell(at); let k = seed * 16u + u32(c); let r = hash11(k); let e = fract(r * 57.3);
+  let x = (at.x * .5 + .5) * FINE - c - .5 - (r - .5) * .5 * (1. - at.y * .5);
+  return at.y < mix(.66, 1.02, e) && abs(x) < mix(.34, .5, fract(r * 13.7)) * (1. - .8 * pow(max(at.y, 0.) / mix(.66, 1.02, e), 2.5));
+}
 struct F { @location(0) c: vec4f, @builtin(sample_mask) m: u32 };
 @fragment fn fs(i: V) -> F {
-  var o: F;
-  let T = safeN(i.T); let V = safeN(g.cam.xyz - i.w); let n = safeN(i.n);
-  // stochastic coverage for hairs thinner than a pixel
-  o.m = 15u;
-  if (i.cov < .98) {
-    o.m = 0u; let s = u32(i.pos.x) * 1973u + u32(i.pos.y) * 9277u + i.seed * 26699u + u32(g.frame.z) * 7919u;
-    for (var k = 0u; k < 4u; k++) { if (hash11(s + k * 101u) < i.cov) { o.m |= 1u << k; } }
+  var o: F; let dx = dpdx(i.at); let dy = dpdy(i.at);
+  o.m = 0u; let s = u32(i.pos.x) * 1973u + u32(i.pos.y) * 9277u + i.seed * 26699u + u32(g.frame.z) * 7919u;
+  for (var k = 0u; k < 4u; k++) {
+    let d = SPOTS[k]; // ribbons thinner than a pixel are thinned by chance on top
+    if (onHair(i.at + dx * d.x + dy * d.y, i.seed) && (i.cov > .98 || hash11(s + k * 101u) < i.cov)) { o.m |= 1u << k; }
   }
-  let col = max(i.col, vec3f(.003)); let lit = clamp(i.lit, vec4f(0.), vec4f(1.)); let occ = lit.z; let rough = g.hair.x;
-  let deep = mix(.8, .38, clamp(dot(col, vec3f(.33)) * 1.6, 0., 1.)); // pale fur lets more light wander inside
-  let fib = fibre(V, T, n, col, rough, hash11(i.seed * 7u + 5u) * 6.2832);
-  var c = vec3f(0.);
-  { let tr = lit.x; let L = g.keyDir.xyz;
-    c += g.keyCol.rgb * (hairLobes(fib, L, g.hair.z) * tr * mix(.5, 1., occ) * 3.14159 + SOFT * hairScatter(L, V, T, n, col, tr) * pow(tr, deep) * mix(.45, 1., lit.w)); }
-  { let tr = lit.y; let L = g.rimDir.xyz;
-    c += g.rimCol.rgb * (hairLobes(fib, L, g.hair.z * 1.5) * tr * 3.14159 * .6 + SOFT * hairScatter(L, V, T, n, col, tr) * pow(tr, deep) * mix(.35, .8, lit.w)); }
-  let Nf = safeN(V - T * dot(T, V)); let N = safeN(mix(Nf, n, .65));
-  let sky = env(N, 1.);
-  c += sky * col * pow(vec3f(occ), mix(vec3f(1.25), vec3f(.75), col));
-  let R = reflect(-V, safeN(mix(Nf, n, .35)));
-  c += env(R, .55) * (fres(dot(N, V)) * .5 + .012) * g.hair.y * occ * occ * lit.w;
-  o.c = vec4f(squeeze(c), 1.);
+  if (o.m == 0u) { discard; }
+  let V = safeN(g.cam.xyz - i.w); let at = clamp(i.at, vec2f(-1., 0.), vec2f(1.));
+  // each hair gets its own lean, tone and roll; differences fade once hairs are too small to tell apart
+  let k = i.seed * 16u + u32(cell(at)); let r = hash11(k + 7u) - .5; let near = 1. / (1. + .35 * FINE * abs(dx.x) + .35 * FINE * abs(dy.x));
+  let T0 = safeN(i.T); let S = safeN(cross(T0, V)); let T = safeN(T0 + S * r * .24 * near);
+  let n = safeN(safeN(i.n) + S * at.x * .45);
+  let col = max(i.col * (1. + (fract(r * 91.7) - .5) * .7 * near), vec3f(.003));
+  // some hairs of a wisp lie behind the others: less light reaches them, most of all near the root
+  let sunk = 1. - (.25 + .35 * near) * hash11(k + 3u) * (1. - .7 * at.y);
+  let lit = clamp(i.lit * vec4f(sunk, sunk, sunk, 1.), vec4f(0.), vec4f(1.));
+  o.c = vec4f(squeeze(shade(col, T, V, n, Lit(lit.x, lit.y, lit.z, lit.w), hash11(k + 5u) * 6.2832, true)), 1.);
+  return o;
+}
+`;
+
+// The undercoat: a stack of see-through copies of the skin, each a little higher and leaning with the fur. Fine columns of
+// noise, fixed to the skin, line up from layer to layer and read as dense down between the strands.
+export const DOWN = COMMON + MESH_IN + LIGHT + HAIR + LIT + /* wgsl */`
+@group(0) @binding(5) var<storage, read> coat: array<vec4u>;
+struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) T: vec3f, @location(2) n: vec3f, @location(3) col: vec3f, @location(4) lit: vec4f, @location(5) rest: vec3f, @location(6) high: f32, @location(7) bare: f32 };
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) layer: u32) -> V {
+  let f = fixed_[v]; let N = nrm[v]; let q = grm[v]; let ra = unpack4x8unorm(f.ra); let rc = unpack4x8unorm(f.rc); var o: V;
+  let h = 1. - (f32(layer) + .3) / max(g.soft.x, 1.);   // outermost first, so it hides the ones below
+  let len = q.w * g.fur.x * mix(1., g.fur2.w, ra.z) * g.fur2.y; let up = len * (.2 + g.fur.z * .5);
+  o.w = pos[v].xyz + N.xyz * up * h + q.xyz * len * .6 * h * h; o.T = safeN(N.xyz * up + q.xyz * len * 1.2 * h + vec3f(0., 1e-5, 0.));
+  o.pos = g.vp * vec4f(o.w, 1.); o.n = N.xyz; o.rest = f.rest; o.high = h; o.bare = max(rc.w, 1. - smoothstep(.001, .006, len));
+  let root = unpack4x8unorm(coat[v].x).rgb; let mid = unpack4x8unorm(coat[v].y).rgb;
+  o.col = mix(mix(root * root, g.cUnder.rgb, .5) * .8, mid * mid, .5 * h);
+  let r = fract(f32(v & 1023u) * .618 + g.frame.z * .381966);
+  o.lit = vec4f(through(o.w, keyMap, g.keyVp, g.range.x, g.frame.w, r, 4), through(o.w, rimMap, g.rimVp, g.range.y, .004, r, 3), N.w * mix(.06, .36, h * h), h * .4);
+  return o;
+}
+struct F { @location(0) c: vec4f, @builtin(sample_mask) m: u32 };
+@fragment fn fs(i: V) -> F {
+  var o: F; let size = fwidth(i.rest); let blur = smoothstep(.5, 1.4, max(size.x, max(size.y, size.z)) * 1000.);
+  let tuft = mix(.55, 1.05, noise(i.rest * 210.)); let q = i.high / tuft;
+  let need = .2 + .62 * q * q + i.bare + (1. - min(g.soft.y * 1.6, 1.)) * .4; // how strong the noise must be here to be hair
+  let v = noise(i.rest * 1000.); let edge = clamp((v - need) * 5. + .5, 0., 1.); let cov = mix(edge, clamp(1.25 - 1.35 * need, 0., 1.), blur);
+  o.m = 0u; let s = u32(i.pos.x) * 1973u + u32(i.pos.y) * 9277u + u32(i.high * 97.) * 26699u + u32(g.frame.z) * 7919u;
+  for (var k = 0u; k < 4u; k++) { if (hash11(s + k * 101u) < cov) { o.m |= 1u << k; } }
+  if (o.m == 0u) { discard; }
+  let lit = clamp(i.lit, vec4f(0.), vec4f(1.)); let V = safeN(g.cam.xyz - i.w);
+  o.c = vec4f(squeeze(shade(max(i.col * mix(.75 + .5 * v, 1., blur), vec3f(.003)), safeN(i.T), V, safeN(i.n), Lit(lit.x, lit.y, lit.z, lit.w), 0., false)), 1.);
   return o;
 }
 `;
