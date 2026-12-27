@@ -1,5 +1,6 @@
 // WebGPU fur renderer. See README.md for the mesh layout and the settings.
 import { GROW, SHADOW, SHADOW_BODY, STRAND, BODY, STAGE, POST } from './shaders.js';
+import { scatterTable, toHalf, TABLE } from './marschner.js';
 
 const UNDER_SEGS = 3, GUARD_SEGS = 6, BATCH = 32, SAMPLES = 4;
 export const PATTERNS = ['solid', 'saddle', 'brindle', 'grizzled', 'wolf grey', 'patches'];
@@ -7,7 +8,7 @@ export const MATERIALS = { skin: 0, eyes: 1, nose: 2, claws: 3, teeth: 4, mouth:
 
 export const DEFAULTS = {
   length: 1.15, density: .8, thickness: 1, undercoat: .5, mane: 1, clumping: .62, lift: .26, curl: .08, droop: .22, wind: 0,
-  roughness: .36, sheen: 1, glow: 1,
+  roughness: .36, sheen: 1, second: 2, warmth: .75, tilt: 6, glints: .6, glow: 1,
   pattern: 'wolf grey', strength: 1, scale: 1, softness: .4, seed: 3, pale: .85, variation: .5,
   base: '#77716d', mark: '#1d1a1b', paleColor: '#cbc3b7', under: '#57504c', eye: '#d98f1f',
   keyAz: 38, keyEl: 42, keyPower: 2.5, keyColor: '#fff5e8', keySoft: .4,
@@ -64,6 +65,9 @@ export class FurRenderer {
     this.ctx.configure({ device: d, format: this.format, alphaMode: 'opaque' });
     this.ubo = d.createBuffer({ size: 1024, usage: 72 }); this.u = new Float32Array(256);
     this.postUbo = d.createBuffer({ size: 16, usage: 72 });
+    const table = d.createTexture({ size: [TABLE.width, TABLE.height], format: 'rgba16float', usage: 6 });
+    d.queue.writeTexture({ texture: table }, toHalf(scatterTable()), { bytesPerRow: TABLE.width * 8 }, [TABLE.width, TABLE.height]);
+    this.scatter = { 10: table.createView(), 11: d.createSampler({ magFilter: 'linear', minFilter: 'linear' }) };
     this.keyMap = this.#depth(2048); this.rimMap = this.#depth(1024);
     const U = BATCH, idx = segs => { const v = (segs + 1) * 2, a = []; for (let s = 0; s < U; s++) for (let k = 0; k < segs; k++) { const b = s * v + k * 2; a.push(b, b + 1, b + 2, b + 2, b + 1, b + 3); } return a; };
     this.ib = [UNDER_SEGS, GUARD_SEGS, 2, 3].map(n => { const a = new Uint16Array(idx(n)); const b = this.#buf(a, 16); b.n = a.length; return b; });
@@ -105,7 +109,7 @@ export class FurRenderer {
     const mesh = { 0: this.ubo, 1: this.bPos, 2: this.bNrm, 3: this.bGrm, 4: this.bFix }, light = { 8: this.keyMap, 9: this.rimMap }, st = { 0: this.ubo, 1: this.bStrand };
     this.g = {
       clump: bg(this.cClump, { ...mesh, 5: this.bCSeed, 6: this.bClump }), strand: bg(this.cStrand, { ...mesh, 5: this.bSeed, 6: this.bClump, 7: this.bStrand }),
-      under: bg(this.pUnder, { ...st, ...light }), guard: bg(this.pGuard, { ...st, ...light }), stage: bg(this.pStage, { 0: this.ubo, ...light }),
+      under: bg(this.pUnder, { ...st, ...light, ...this.scatter }), guard: bg(this.pGuard, { ...st, ...light, ...this.scatter }), stage: bg(this.pStage, { 0: this.ubo, ...light }),
       body: bg(this.pBody, { 0: this.ubo, 1: this.bPos, 2: this.bNrm, 4: this.bFix, ...light }),
       sUnder: this.sUnder.map(p => bg(p, st)), sGuard: this.sGuard.map(p => bg(p, st)), sBody: this.sBody.map(p => bg(p, { 0: this.ubo, 1: this.bPos })),
     };
@@ -184,6 +188,9 @@ export class FurRenderer {
     for (const k of ['base', 'mark', 'paleColor', 'under', 'eye']) x(lin(s[k]), 1);
     v(Math.max(0, PATTERNS.indexOf(s.pattern)), s.strength, s.scale, s.softness); v(s.seed, s.pale, s.variation, .017 * Math.sqrt(Math.max(.3, s.length)) / (.45 + .7 * s.density));
     v(2 * R, 2 * R, 2.6 * Math.max(.6, .8 / Math.max(.25, quality)), 0);
+    // hairs up to 15% out of round; the paper's section 5.2.3 turns that into a refraction index
+    const a2 = (1 - .15 * s.glints) ** 2, e1 = 2 * .55 * a2 - 1.55 + 2, e2 = 2 * .55 / a2 - 1.55 + 2;
+    v(s.warmth, 0, 0, 0); v(s.tilt * Math.PI / 180, s.second, (e1 + e2) / 2 - 1.55, (e1 - e2) / 2);
     this.device.queue.writeBuffer(this.ubo, 0, u); this.device.queue.writeBuffer(this.postUbo, 0, new Float32Array([s.exposure, 1, 0, 0]));
   }
   #targets() {
