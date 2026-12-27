@@ -9,8 +9,10 @@
 //   arms { up, fore: directions of upper arm and forearm; hand, palm: where the fingers point and the palm faces; grip }
 //        or { ground: [x, z] } to plant the palm that far from the shoulder, or { touch: [x, y, z], off } to rest it on the body
 //        or { prop: [x, z] } to stand the elbow on the ground that way from the shoulder, forearm flat along fore
+//        or { to: [x, y, z], hold } to bring the wrist that far from the midpoint of the shoulders, in arm lengths, so both hands
+//        can share one wall. With hold it is the middle of the closed fist instead, so both can share one rope
 //        touch can ride on another part of the same side: on: 'shin', 'thigh' ...
-//   legs { foot: [x, y, z] offset, yaw, pitch, hock: pitch of the long foot bone, knee: direction the knee points }
+//   legs { foot: [x, y, z] offset, tip: true to stand on the toes of a pitched foot, yaw, pitch, hock: pitch of the long foot bone, knee: direction the knee points }
 // Poses on the ground have rest: the parts that carry the weight. The body is lowered until their skin touches the ground, and there
 //   legs { at: [x, z] of the paw from the hip in leg lengths, turn: [pitch, yaw, roll] of the whole paw, knee, pitch, hock, lie: true if the shin rests too }
 //        or { kneel: direction of the thigh, yaw, pitch, hock } to stand on that knee, toes on the ground behind
@@ -20,7 +22,7 @@
 const { sin, cos, sqrt, max, min, hypot, acos, PI } = Math;
 const GRIP = { // curl of the three knuckles, spread, then the thumb's three knuckles and its spread
   relaxed: [0, 0, 0, 0, 0, 0, 0, 0], claw: [-.30, .55, .60, .15, -.25, .45, .45, .35], open: [-.12, -.10, .05, .14, -.2, 0, 0, .5],
-  fist: [1.0, 1.25, .75, 0, .55, .6, .5, -.25], flat: [-.28, -.05, .42, .17, -.25, .1, .35, .45], reach: [-.15, .35, .5, .2, -.3, .3, .4, .5],
+  rope: [1.0, 1.2, .75, -.10, -.5, .7, .6, -.3], around: [.30, .55, .50, -.12, .10, .35, .35, .05], fist: [1.0, 1.25, .75, 0, .55, .6, .5, -.25], flat: [-.28, -.05, .42, .17, -.25, .1, .35, .45], reach: [-.15, .35, .5, .2, -.3, .3, .4, .5],
 };
 const LOW_ARM = { up: [.46, -.86, -.20], fore: [.22, -.86, .46], hand: [.02, -.93, .36], palm: [-.92, 0, .30], grip: 'claw' };
 export const POSES = {
@@ -44,6 +46,15 @@ export const POSES = {
     right: { up: [.88, -.10, .30], fore: [.34, .90, .24], hand: [.10, .98, .12], palm: [-.1, 0, 1], grip: 'open' }, left: { up: [.42, -.88, -.10], fore: [.16, -.90, .40], hand: [.05, -.95, .28], palm: [-1, 0, .1], grip: 'relaxed' }, legs: { left: { foot: [.03, 0, .05], yaw: .15 }, right: { foot: [.04, 0, 0], yaw: .3 } } },
   hips: { label: 'Hands on hips', jaw: .10, root: [0, 0, 0], pelvis: [-.03, 0, 0], spine: [-.04, 0, 0], chest: [-.08, 0, 0], neck: [.02, .08, 0], head: [-.02, .20, 0], tail: [[.15, .1], [.3, .2], [.6, .3]],
     arms: { touch: [.20, 1.25, -.10], off: [.105, .06, -.05], hand: [-.10, -.62, .78], palm: [-.97, -.05, -.12], elbow: [1, -.1, -.55], grip: 'relaxed' }, legs: { left: { foot: [.12, 0, .04], yaw: .3 }, right: { foot: [.12, 0, .04], yaw: .3 } } },
+  lean: { label: 'Leaning', jaw: .06, root: [.02, -.02, 0], pelvis: [-.04, -.08, -.09], spine: [0, 0, -.03], chest: [.02, .04, -.02], neck: [.02, -.10, .08], head: [.02, -.22, .12], tail: [[.2, -.2], [.4, -.4], [.7, -.6]],
+    left: { to: [-.04, -.57, .62], hand: [-1, -.30, -.13], palm: [-.08, -.22, -1], elbow: [.81, -1.42, .32], grip: 'around' }, right: { to: [-.02, -.36, .84], hand: [-1, -.41, -.11], palm: [-.29, -.11, -1], elbow: [.50, -1.04, .25], grip: 'around' },
+    legs: { left: { foot: [-.52, 0, .30], tip: true, yaw: -.1, pitch: .7, hock: .7, knee: [-.05, .1, 1] }, right: { foot: [-.02, 0, -.12], yaw: .2 } } },
+  push: { label: 'Wall push', jaw: .22, lids: -.3, root: [0, -.24, .10], pelvis: [.46, 0, 0], spine: [-.02, 0, 0], chest: [-.04, 0, 0], neck: [.04, .05, 0], head: [.16, .06, 0], tail: [[.75, .1], [.8, .2], [.7, .4]],
+    left: { to: [.44, -.18, .90], hand: [.08, 1, .10], palm: [0, 0, 1], elbow: [1, -.7, -.3], grip: 'open' }, right: { to: [-.44, -.10, .90], hand: [.08, 1, .10], palm: [0, 0, 1], elbow: [1, -.7, -.3], grip: 'open' },
+    legs: { left: { foot: [.06, 0, .32], yaw: .15, hock: .35, knee: [.2, .5, 1] }, right: { foot: [.04, 0, -.62], yaw: .15, hock: .60 } } },
+  pull: { label: 'Rope pull', jaw: .45, lids: -.3, root: [0, -.30, -.38], pelvis: [-.42, -.30, 0], spine: [.02, -.18, 0], chest: [.10, -.20, 0], neck: [.10, .30, 0], head: [.10, .34, 0], tail: [[.9, .1], [1.1, .2], [1.2, .3]],
+    left: { to: [-.31, -.10, 1.08], hold: true, hand: [-.58, -.40, .71], palm: [-.65, .76, 0], elbow: [1, -1, 0], grip: 'rope' }, right: { to: [-.31, -.20, .66], hold: true, hand: [-.58, -.40, .71], palm: [-.65, .76, 0], elbow: [.23, -.04, -.15], grip: 'rope' },
+    legs: { left: { foot: [.10, 0, .46], yaw: .15, hock: -.05, knee: [.3, .4, 1] }, right: { foot: [.16, 0, -.10], yaw: .5, hock: .3, knee: [.7, .4, 1] } } },
   sit: { label: 'Sitting', rest: [0, 13, 21], jaw: .12, pelvis: [-.30, 0, 0], spine: [.14, 0, 0], chest: [.16, .04, 0], neck: [.02, .06, 0], head: [-.02, .12, .04], tail: [[1.3, .5], [1.45, .9], [1.5, 1.3]],
     arms: { on: 'shin', touch: [.27, .80, .16], off: [.02, .108, -.04], hand: [.45, -.25, .85], palm: [0, -1, -.25], elbow: [1, -.2, -.6], grip: 'relaxed' },
     legs: { left: { at: [.60, .84], yaw: .55, hock: -.1, knee: [.55, 1, .2] }, right: { at: [.64, .74], yaw: .65, hock: 0, knee: [.55, 1, .2] } } },
@@ -52,15 +63,22 @@ export const POSES = {
     legs: { left: { at: [.34, .62], yaw: .3, hock: .1, knee: [.25, 1, .3] }, right: { at: [.42, 1.15], turn: [-.9, .45, 0], hock: 0, knee: [.6, 1, 0], lie: true } } },
   side: { label: 'Lying on side', rest: [0, 1, 13], lean: [0, 0, -1], jaw: .08, pelvis: [0, 0, -1.45], spine: [0, 0, .22], chest: [0, 0, .28], neck: [.05, 0, .35], head: [-.02, .10, .32], tail: [[1.35, .2], [1.45, .5], [1.5, .8]],
     left: { prop: [.6, .45], fore: [-.15, 0, 1], hand: [-.2, -.05, 1], palm: [0, -1, 0], grip: 'flat' }, right: { on: 'thigh', touch: [.27, .86, .16], off: [-.02, .09, -.02], hand: [.3, -.5, .8], palm: [0, -1, -.4], elbow: [-.1, .5, -1], grip: 'relaxed' },
-    legs: { left: { at: [-1.05, .15], turn: [0, 0, -1.45], hock: .3, knee: [0, 0, 1], lie: true }, right: { at: [.55, .32], yaw: .9, hock: .1, knee: [.1, 1, .5] } } },
+    legs: { left: { at: [-1.05, .15], turn: [0, 0, -1.45], hock: .3, knee: [0, 0, 1], lie: true }, right: { at: [.42, -.34], yaw: .9, hock: .1, knee: [.1, 1, .3] } } },
   kneel: { label: 'Kneeling', rest: [22], high: .60, jaw: .14, pelvis: [.05, .06, 0], spine: [.04, 0, 0], chest: [.04, -.08, 0], neck: [-.02, .05, 0], head: [-.06, .14, 0], tail: [[.7, .3], [1.0, .6], [1.4, 1]],
     left: { on: 'shin', touch: [.27, .80, .16], off: [.0, .125, -.04], hand: [-.1, -.3, .9], palm: [0, -1, -.3], elbow: [1, 0, -.35], grip: 'relaxed' }, right: { up: [.55, -.82, -.12], fore: [.12, -.52, .85], hand: [-.05, -.45, .90], palm: [-.80, -.35, -.2], grip: 'claw' },
-    legs: { left: { at: [.40, .56], yaw: .45, hock: .15, knee: [.8, .5, 1] }, right: { kneel: [.16, -1, .12], yaw: .1, pitch: .15, hock: .6, knee: [.1, -.6, 1] } } },
+    legs: { left: { at: [.38, .48], yaw: .4, hock: .35, knee: [.8, .5, 1] }, right: { kneel: [.16, -1, .12], yaw: .1, pitch: 2.8, hock: 1.55, knee: [.1, -.6, 1] } } },
   haunches: { label: 'On haunches', rest: [0, 13, 21], share: [.4, .35, .25], jaw: .22, pelvis: [.12, 0, 0], spine: [.16, 0, 0], chest: [.12, 0, 0], neck: [-.12, 0, 0], head: [-.24, .10, .05], tail: [[1.3, -.5], [1.45, -.9], [1.5, -1.3]],
     arms: { ground: [-.13, .16], hand: [.1, -.14, 1], elbow: [.3, .1, -1], grip: 'flat' }, legs: { left: { at: [.48, .38], yaw: .65, hock: .5, knee: [.8, 1, .6] }, right: { at: [.48, .38], yaw: .65, hock: .5, knee: [.8, 1, .6] } } },
   belly: { label: 'Lying on belly', rest: [0, 1, 13, 21], jaw: .06, lean: [1, 0, 0], pelvis: [1.56, 0, 0], spine: [-.46, 0, 0], chest: [-.46, 0, 0], neck: [-.28, .06, 0], head: [-.30, .14, .06], tail: [[1.45, .3], [1.5, .5], [1.5, .8]],
     left: { prop: [.2, .4], fore: [-.35, 0, 1], hand: [-.4, -.05, 1], palm: [0, -1, 0], grip: 'flat' }, right: { prop: [.2, .4], fore: [-.15, 0, 1], hand: [-.1, -.05, 1], palm: [0, -1, 0], grip: 'flat' },
     legs: { left: { at: [.30, -1.12], turn: [1.5, .2, 0], pitch: .2, hock: .1, knee: [.6, -.6, .3], lie: true }, right: { at: [.34, -1.05], turn: [1.5, .3, 0], pitch: .2, hock: .1, knee: [.9, -.4, .3], lie: true } } },
+};
+
+/** The poses as the page shows them. */
+export const POSE_GROUPS = {
+  Standing: ['stand', 'hips', 'lean', 'wave', 'howl', 'flex'],
+  Action: ['claw', 'prowl', 'pounce', 'push', 'pull', 'fours'],
+  'On the ground': ['sit', 'haunches', 'kneel', 'recline', 'side', 'belly'],
 };
 
 // ---------------------------------------------------------------- vectors and quaternions [x, y, z, w]
@@ -104,7 +122,7 @@ export function solve(name, flipped, { J, floor, hand, spread, probe, lift = [0,
   // legs first: feet go where the pose says, and the pelvis sinks until both can reach
   const feet = [0, 1].map(s => {
     const L = legs[s], o = 13 + s * 8, sg = s ? -1 : 1, off = L.foot || [0, 0, 0], yaw = axis([0, 1, 0], (L.yaw || 0) * sg), foot = qm(yaw, axis([1, 0, 0], L.pitch || 0)), meta = qm(yaw, axis([1, 0, 0], L.hock || 0));
-    const at = add(J[o + 3], [off[0] * k * sg, off[1] * k, off[2] * k]); return { o, sg, foot, meta, at, ankle: sub(at, rot(meta, seg(o + 2, o + 3))), pole: rot(yaw, [(L.knee?.[0] ?? .22) * sg, L.knee?.[1] ?? .1, L.knee?.[2] ?? 1]) };
+    const at = add(J[o + 3], [off[0] * k * sg, off[1] * k + (L.tip ? legLift[s] : 0), off[2] * k]); return { o, sg, foot, meta, at, ankle: sub(at, rot(meta, seg(o + 2, o + 3))), pole: rot(yaw, [(L.knee?.[0] ?? .22) * sg, L.knee?.[1] ?? .1, L.knee?.[2] ?? 1]) };
   });
   const reach = P.air || down ? 9 : .985; torso();
   if (down) feet.forEach((F, s) => { // paws are set out from the hips, at ground height
@@ -130,7 +148,8 @@ export function solve(name, flipped, { J, floor, hand, spread, probe, lift = [0,
   for (const s of [0, 1]) {
     const A = arms[s], o = 9 + s * 8, sg = s ? -1 : 1, m = v => s ? flip(v) : v, a = seg(o + 1, o + 2), b = seg(o + 2, o + 3), hq = s ? mirror(hand.q) : hand.q;
     let u, v, dir = m(nrm(A.hand || [.05, -.14, 1])), palm = m(A.palm || [0, -1, 0]), clav = T[2]; const shoulder = () => add(add(X[2], rot(T[2], seg(2, o))), rot(clav, seg(o, o + 1)));
-    const wrist = A.ground ? target(s) : A.on ? add(m(A.off), add(X[LIMB.indexOf(A.on) + o], rot(T[LIMB.indexOf(A.on) + o], sub(probe(m(A.touch)), J[LIMB.indexOf(A.on) + o])))) : A.touch ? add(X[0], rot(T[0], sub(add(probe(m(A.touch)), m(A.off)), J[0]))) : null;
+    const mid = mulS(add(...[0, 1].map(i => add(add(X[2], rot(T[2], seg(2, 9 + i * 8))), rot(T[2], seg(9 + i * 8, 10 + i * 8))))), .5), g = len(seg(11, 12)) / .42 * (hand.scale || 1);
+    const wrist = A.to ? sub(add(mid, mulS([A.to[0] * f, A.to[1], A.to[2]], span(o))), A.hold ? add(mulS(dir, .115 * g), mulS(nrm(palm), .045 * g)) : [0, 0, 0]) : A.ground ? target(s) : A.on ? add(m(A.off), add(X[LIMB.indexOf(A.on) + o], rot(T[LIMB.indexOf(A.on) + o], sub(probe(m(A.touch)), J[LIMB.indexOf(A.on) + o])))) : A.touch ? add(X[0], rot(T[0], sub(add(probe(m(A.touch)), m(A.off)), J[0]))) : null;
     const aim = () => { if (A.prop) { // upper arm down to the ground, forearm along it
       const S = shoulder(), l = len(a), y = max(-l * .995, min(l * .3, elbowY(s) - S[1])), w = sqrt(l * l - y * y), d = nrm(m([A.prop[0], 0, A.prop[1]])); u = nrm([d[0] * w, y, d[2] * w]);
       const F = m(nrm([A.fore[0], 0, A.fore[2]])), h = max(-.9, min(.9, (floor + palmH * .55 + lift[s] - max(S[1] + y, elbowY(s))) / len(b))); v = nrm([F[0] * sqrt(1 - h * h), h, F[2] * sqrt(1 - h * h)]);

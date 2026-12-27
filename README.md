@@ -12,7 +12,7 @@ You need a browser with WebGPU, such as a current version of Chrome or Edge.
 - `choices.js`: starting shapes, coats, surroundings and the coat, fur and light controls
 - `werewolf-model.js`, `werewolf.bin`: the sculpted mesh, and the code that applies the sliders to it
 - `bodybuilder.bin`, `strut.bin`: other base models (see below)
-- `pose.js`: the poses, and the code that fits a pose to any build. To add one, add an entry to `POSES`
+- `pose.js`: the poses, and the code that fits a pose to any build. To add one, add an entry to `POSES` and put its name in a group in `POSE_GROUPS`
 - `fur.js`, `shaders.js`: the WebGPU fur renderer
 - `marschner.js`: how one hair scatters light, tabulated once at start for the shader
 

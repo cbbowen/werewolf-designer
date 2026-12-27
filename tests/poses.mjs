@@ -1,5 +1,5 @@
 // Every pose on random builds (a sat-on tail may press into the ground): no broken numbers, feet and planted hands on the ground (long claws may dig in a little), little folding. Needs only Node.
-import fs from 'fs'; import { WerewolfModel, PARAMS, DEFAULTS, POSES } from '../werewolf-model.js';
+import fs from 'fs'; import { WerewolfModel, PARAMS, DEFAULTS, POSES, POSE_GROUPS } from '../werewolf-model.js';
 const b = fs.readFileSync(new URL('../werewolf.bin', import.meta.url)), m = new WerewolfModel(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)), n = m.vertexCount, R = m.arrays, F = R.index, skin = m.groups[0].count;
 const own = (i, set) => { let w = 0; for (let k = i * 6; k < i * 6 + 6; k++) if (set.includes(m._bi[k])) w += m._bw[k]; return w > 200; }, pick = set => { const o = []; for (let i = 0; i < n; i++) if (own(i, set)) o.push(i); return o; };
 const feet = [pick([16]), pick([24])], hands = [pick([12]), pick([20])], tail = pick([6, 7, 8]), low = l => Math.min(...[l].flat().reduce((a, i) => (R.position[i * 4 + 1] < a[0] ? [R.position[i * 4 + 1]] : a), [9]));
@@ -15,4 +15,5 @@ for (const name in POSES) {
   const down = !!POSES[name].rest, ground = POSES[name].air || got.every(g => g.feet.every(v => Math.abs(v) < (down ? .09 : .06))), planted = !(name === 'fours' || Object.values(POSES[name].arms ?? {}).length && POSES[name].arms.ground) || got.every(g => g.hands.every(v => Math.abs(v) < .02)), ok = ground && planted && got.every(g => !g.nan && g.tail > (down ? -.07 : -.02) && Math.min(...g.hands) > -.12); if (!ok) bad++;
   console.log(ok ? 'ok  ' : 'FAIL', name.padEnd(8), 'lowest point in cm: feet', col(g => Math.min(...g.feet)), col(g => Math.max(...g.feet)), ' hands', col(g => Math.min(...g.hands)), col(g => Math.max(...g.hands)), ' tail', col(g => g.tail), ' folded', got[0].fold, 'max', Math.max(...got.map(g => g.fold)));
 }
+{ const listed = Object.values(POSE_GROUPS).flat().sort().join(), all = Object.keys(POSES).sort().join(); if (listed !== all) { bad++; console.log('FAIL the groups do not list every pose once'); } }
 process.exitCode = bad ? 1 : 0;
