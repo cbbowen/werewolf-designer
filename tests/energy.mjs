@@ -16,6 +16,6 @@ for(const [name,look] of cfg){const g=look.coat??'#ffffff',rim=look.rim;delete l
  __ww.change({},L,false,{base:'original',pose:'stand',flip:false});__ww.advance(0);__ww.fur.set(L);
  const az=lampAz*Math.PI/180,el=lampEl*Math.PI/180,l=[Math.sin(az)*Math.cos(el),Math.sin(el),Math.cos(az)*Math.cos(el)];
  const A=(await shot(l))[3];let S=[0,0,0],hi=0;for(let i=0;i<nd;i++){const y=1-(2*i+1)/nd,r=Math.sqrt(1-y*y),a=i*2.399963;const o=await shot([Math.cos(a)*r,y,Math.sin(a)*r]);for(let j=0;j<3;j++)S[j]+=o[j];hi=Math.max(hi,o[0]/o[3]);}
- res.push([name,__ww.fur.drawn,S.map(s=>(4*s/nd/A).toFixed(3)).join(' '),'brightest view '+hi.toFixed(2)].join('  '));console.log(res.at(-1));}
+ res.push([name,__ww.fur.drawn,S.map(s=>(4*s/nd/A/(__ww.fur.dim??1)).toFixed(3)).join(' '),'brightest view '+hi.toFixed(2)].join('  '));console.log(res.at(-1));}
 return res.concat(__ww.fur.errors.length);},[cfg.map(c=>{const i=c.indexOf(':');return [c.slice(0,i),JSON.parse(c.slice(i+1))]}),+nd]);
 console.log('gpu errors', out.at(-1));await b.close();

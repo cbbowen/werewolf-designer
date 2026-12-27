@@ -38,13 +38,15 @@ Each hair is shaded after Marschner et al. 2003, *Light Scattering from Human Ha
 
 A hair never sends out more light than it receives, at any setting. `hairLobes` works out the share of each lamp's light that the two highlights take, and only the rest can pass through or scatter softly. So turning a highlight up takes light from the glow. `tests/energy.mjs` measures this for the whole body: it adds up the light sent in all directions and divides by the light that arrived.
 
-Light scattered between many hairs is not part of the paper's model. It is a simple added term, `SOFT` in `shaders.js`: it follows the light budget, but its strength is chosen by eye.
+Light scattered between many hairs is not part of the paper's model, and it is most of what makes pale fur pale. `wander` in `shaders.js` is a formula fitted to a photon simulation of deep fur (`tools/light/simulate.py`). Hairs a little below the surface come out brighter than the ones on top, and in the simulation thick fur under even light returns the coat colour. Coats darker than mid grey blend over to an older, simpler term, `SOFT`, whose strength is chosen by eye.
+
+Pale fur returns far more light than dark fur, so `fur.js` turns the lamps on the creature down for pale coats, as a photographer would (`dim`). The stage doesn't change.
 
 ## Fur layers
 
 The fur combines three things, all in `shaders.js` and driven from `fur.js`:
 
-- Undercoat (`DOWN`): 1 to 7 see-through copies of the skin, each a little higher and leaning with the fur, cut by fine noise fixed to the skin. It reads as dense down and hides the skin between strands. The number of layers follows the quality step and the camera distance
+- Undercoat (`DOWN`): 1 to 6 see-through copies of the skin, each a little higher and leaning with the fur, cut by fine noise fixed to the skin. It reads as dense down and hides the skin between strands. The number of layers follows the quality step and the camera distance
 - Strands (`STRAND`): each is a ribbon that carries five separate hairs with their own width, length, lean and tone. `FINE` sets the number, and must match in both files
 - Choosing what to draw (`CULL`): when the camera or fur changes, a compute pass lists the strands that are in the picture and not behind the body. Far away it keeps fewer and draws them wider (`share`)
 
