@@ -5,7 +5,7 @@ const [base,nd,...cfg]=process.argv.slice(2);
 const b=await chromium.launch({channel:'chromium',args:['--enable-unsafe-webgpu','--enable-features=Vulkan','--use-webgpu-adapter=swiftshader','--use-vulkan=swiftshader','--ignore-gpu-blocklist']});
 const p=await b.newPage({viewport:{width:900,height:700}});p.on('console',m=>/404/.test(m.text())||console.log(m.text().slice(0,500)));
 const patch=(f,rs)=>p.route('**/'+f,async r=>{const q=await r.fetch();let s=await q.text();for(const [a,c] of rs){if(!s.includes(a))throw Error('patch '+a);s=s.replace(a,c);}await r.fulfill({response:q,body:s});});
-await patch('shaders.js',[['return c / (1. + max(c.r, max(c.g, c.b)));','return c;'],['o.c = vec4f(squeeze(c), 1.); return o;','o.c = vec4f(squeeze(c), 1.) * 0.; o.z = 1.; return o;']]);
+await patch('shaders.js',[['return c / (1. + max(c.r, max(c.g, c.b)));','return c;'],['o.c = vec4f(squeeze(c), 0.); return o;','o.c = vec4f(0.); o.z = 1.; return o;']]);
 await patch('fur.js',[["t('rgba16float', 20), t('rgba16float', 20)]","t('rgba16float', 20), t('rgba16float', 21)]"]]);
 await p.addInitScript(()=>{window.__ww={hold:true}});await p.goto(base);await p.waitForFunction(()=>window.__ww.model);
 await p.evaluate(()=>{window.Q=.34;window.half=h=>{const e=h>>10&31,m=h&1023;return (h&32768?-1:1)*(e?2**(e-15)*(1+m/1024):m*2**-24)};
@@ -16,6 +16,6 @@ for(const [name,look] of cfg){const g=look.coat??'#ffffff',rim=look.rim;delete l
  __ww.change({},L,false,{base:'original',pose:'stand',flip:false});__ww.advance(0);__ww.fur.set(L);
  const az=lampAz*Math.PI/180,el=lampEl*Math.PI/180,l=[Math.sin(az)*Math.cos(el),Math.sin(el),Math.cos(az)*Math.cos(el)];
  const A=(await shot(l))[3];let S=[0,0,0],hi=0;for(let i=0;i<nd;i++){const y=1-(2*i+1)/nd,r=Math.sqrt(1-y*y),a=i*2.399963;const o=await shot([Math.cos(a)*r,y,Math.sin(a)*r]);for(let j=0;j<3;j++)S[j]+=o[j];hi=Math.max(hi,o[0]/o[3]);}
- res.push([name,__ww.fur.drawn,S.map(s=>(4*s/nd/A/(__ww.fur.dim??1)).toFixed(3)).join(' '),'brightest view '+hi.toFixed(2)].join('  '));console.log(res.at(-1));}
+ res.push([name,__ww.fur.drawn,S.map(s=>(4*s/nd/A).toFixed(3)).join(' '),'brightest view '+hi.toFixed(2)].join('  '));console.log(res.at(-1));}
 return res.concat(__ww.fur.errors.length);},[cfg.map(c=>{const i=c.indexOf(':');return [c.slice(0,i),JSON.parse(c.slice(i+1))]}),+nd]);
 console.log('gpu errors', out.at(-1));await b.close();

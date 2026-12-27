@@ -1,11 +1,14 @@
 // WebGPU fur renderer. See README.md for the mesh layout and the settings.
-import { GROW, SHADOW, SHADOW_BODY, DEPTH, CULL, STRAND, DOWN, BODY, STAGE, POST } from './shaders.js';
+import { GROW, SHADOW, SHADOW_BODY, DEPTH, CULL, STRAND, DOWN, BODY, STAGE, METER, POST } from './shaders.js';
 import { scatterTable, toHalf, TABLE } from './marschner.js';
 
 const UNDER_SEGS = 3, GUARD_SEGS = 6, BATCH = 32, SAMPLES = 4, FINE = 5; // FINE: hairs in each strand, as in shaders.js
 export const PATTERNS = ['solid', 'saddle', 'brindle', 'grizzled', 'wolf grey', 'patches'];
 export const MATERIALS = { skin: 0, eyes: 1, nose: 2, claws: 3, teeth: 4, mouth: 5 };
 
+// Tone curves, with the exposure each needs: Tony compresses bright colours more, so it is fed a brighter picture.
+const CURVES = { tony: { id: 1, goal: 1.6, lift: 1.35 }, neutral: { id: 0, goal: .92, lift: 1.2 } };
+const HDR_TOP = 2; // brightest highlight on an HDR screen, in units of normal white
 export const DEFAULTS = {
   length: 1.15, density: .8, thickness: 1, undercoat: .5, mane: 1, clumping: .62, lift: .26, curl: .08, droop: .22, wind: 0,
   roughness: .36, sheen: 1, second: 1, warmth: .75, tilt: 6, glints: .6, glow: 1,
@@ -13,7 +16,7 @@ export const DEFAULTS = {
   base: '#77716d', mark: '#1d1a1b', paleColor: '#cbc3b7', under: '#57504c', eye: '#d98f1f',
   keyAz: 38, keyEl: 42, keyPower: 2.5, keyColor: '#fff5e8', keySoft: .4,
   rimAz: 205, rimEl: 32, rimPower: 2.1, rimColor: '#cfdeff',
-  env: 'studio', envPower: 1, envTurn: 0, exposure: 1,
+  env: 'studio', envPower: 1, envTurn: 0, exposure: 1, auto: 1, curve: 'tony',
 };
 // Surroundings: [top, middle, ground, glow colour, glow direction (az, el, tightness), backdrop low, backdrop high, floor]
 export const ENVIRONMENTS = {
@@ -66,9 +69,11 @@ export class FurRenderer {
     this.ctx = this.canvas.getContext('webgpu'); this.format = navigator.gpu.getPreferredCanvasFormat();
     this.ctx.configure({ device: d, format: this.format, alphaMode: 'opaque' });
     this.ubo = d.createBuffer({ size: 1024, usage: 72 }); this.u = new Float32Array(256);
-    this.postUbo = d.createBuffer({ size: 16, usage: 72 });
+    this.postUbo = d.createBuffer({ size: 32, usage: 72 }); this.bBins = d.createBuffer({ size: 256, usage: 128 }); this.bExposure = d.createBuffer({ size: 16, usage: 128 | 8 | 4 }); this.snap = true;
     const table = d.createTexture({ size: [TABLE.width, TABLE.height], format: 'rgba16float', usage: 6 });
     d.queue.writeTexture({ texture: table }, toHalf(scatterTable()), { bytesPerRow: TABLE.width * 8 }, [TABLE.width, TABLE.height]);
+    const tony = d.createTexture({ size: [48, 48, 48], dimension: '3d', format: 'rgb9e5ufloat', usage: 6 }), got = await fetch('tony.bin'); if (!got.ok) throw new FurError('load', `tony.bin: ${got.status}`);
+    d.queue.writeTexture({ texture: tony }, await got.arrayBuffer(), { bytesPerRow: 192, rowsPerImage: 48 }, [48, 48, 48]); this.vTony = tony.createView();
     this.scatter = { 10: table.createView(), 11: d.createSampler({ magFilter: 'linear', minFilter: 'linear' }) };
     this.keyMap = this.#depth(2048); this.rimMap = this.#depth(1024);
     const U = BATCH, idx = segs => { const v = (segs + 1) * 2, a = []; for (let s = 0; s < U; s++) for (let k = 0; k < segs; k++) { const b = s * v + k * 2; a.push(b, b + 1, b + 2, b + 2, b + 1, b + 3); } return a; };
@@ -84,10 +89,12 @@ export class FurRenderer {
       main(down, {}), main(strand, { SEGS: UNDER_SEGS }), main(strand, { SEGS: GUARD_SEGS, FIRST: this.nUnder }), main(body, {}), main(stage, {}),
       Promise.all([0, 1].map(RIM => shad(shadow, { SEGS: 2, RIM }))), Promise.all([0, 1].map(RIM => shad(shadow, { SEGS: 3, RIM }))), Promise.all([0, 1].map(RIM => shad(sbody, { RIM }))),
       full('copy', HDR, { color: avg, alpha: avg }), full('show', this.format)]);
+    this.showIn = format => full('show', format);
     const cull = mod(CULL), look = entryPoint => d.createComputePipelineAsync({ layout: 'auto', compute: { module: cull, entryPoint, constants: { GUARD_START: this.nUnder } } });
     [this.cSift, this.cTally] = await Promise.all([look('sift'), look('tally')]);
     this.pDepth = await d.createRenderPipelineAsync({ layout: 'auto', vertex: { module: mod(DEPTH) }, primitive: { topology: 'triangle-list' }, depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' } });
     this.bSeen = d.createBuffer({ size: this.nStrands * 4, usage: 128 }); this.bArgs = d.createBuffer({ size: 64, usage: 128 | 256 | 8 | 4 }); this.bCount = d.createBuffer({ size: 64, usage: 1 | 8 });
+    const meter = mod(METER); [this.cMeasure, this.cSettle] = await Promise.all(['measure', 'settle'].map(entryPoint => d.createComputePipelineAsync({ layout: 'auto', compute: { module: meter, entryPoint } })));
     this.growModule = mod(GROW);
     if (this.timing) { this.qs = d.createQuerySet({ type: 'timestamp', count: 2 }); this.qb = d.createBuffer({ size: 16, usage: 0x200 | 4 }); this.qr = d.createBuffer({ size: 16, usage: 1 | 8 }); }
   }
@@ -184,18 +191,16 @@ export class FurRenderer {
 
   #uniforms(time, quality) {
     const s = this.settings, u = this.u, c = this.camera, w = this.canvas.width, h = this.canvas.height, E = ENVIRONMENTS[s.env], b = this.bounds, f = this.accum;
-    // Pale fur sends most light back, so the lamps on the creature are turned down for it, as a photographer would. The stage keeps its look.
-    const lum = k => { const c = lin(s[k]); return .3 * c[0] + .59 * c[1] + .11 * c[2]; }, dim = 1 / (1 + Math.max(0, lum('base') * (1 - .4 * s.pale) + lum('paleColor') * .4 * s.pale - .32)); this.dim = dim;
     const halton = (i, b) => { let r = 0, k = 1; while (i > 0) { k /= b; r += k * (i % b); i = Math.floor(i / b); } return r; };
     const P = persp(c.fov, w / h, .05, 40), jx = f ? halton(f, 2) - .5 : 0, jy = f ? halton(f, 3) - .5 : 0; P[8] = jx * 2 / w - (c.shift?.[0] ?? 0); P[9] = jy * 2 / h - (c.shift?.[1] ?? 0); // shift slides the picture, in half screens
     const vp = mul(P, look(c.eye, c.at)), kd = direction(s.keyAz, s.keyEl), rd = direction(s.rimAz, s.rimEl), R = b.r + .22 * s.length * Math.max(1, s.mane), L = d => mul(ortho(R, 2 * R), look(b.mid.map((v, i) => v + d[i] * R), b.mid));
     u.set(vp, 0); u.set(invert(vp), 16); u.set(L(kd), 32); u.set(L(rd), 48);
-    let o = 64; const v = (...a) => { u.set(a, o); o += 4; }, ep = s.envPower * dim, x = (a, k, w = 0) => v(a[0] * k, a[1] * k, a[2] * k, w);
+    let o = 64; const v = (...a) => { u.set(a, o); o += 4; }, ep = s.envPower, x = (a, k, w = 0) => v(a[0] * k, a[1] * k, a[2] * k, w);
     v(...c.eye, 2 * Math.tan(c.fov / 2) / h); v(time, s.wind, f, .003 + s.keySoft * .035);
     v(s.length, s.clumping, s.lift, s.curl); v(s.thickness, s.undercoat, s.droop, s.mane); v(s.roughness, s.sheen, s.glow, quality ** -.5);
-    v(...kd, 0); x(lin(s.keyColor), s.keyPower * dim); v(...rd, 0); x(lin(s.rimColor), s.rimPower * dim);
+    v(...kd, 0); x(lin(s.keyColor), s.keyPower); v(...rd, 0); x(lin(s.rimColor), s.rimPower);
     x(E.top, ep); x(E.mid, ep); x(E.low, ep); v(...direction(E.at[0] + s.envTurn, E.at[1]), E.at[2]); x(E.glow, ep);
-    const bk = .35 + .65 * Math.min(s.envPower, 2); x(E.bg0, bk); x(E.bg1, bk); x(E.floor, 1 / dim);
+    const bk = .35 + .65 * Math.min(ep, 2); x(E.bg0, bk); x(E.bg1, bk); x(E.floor, 1);
     for (const k of ['base', 'mark', 'paleColor', 'under', 'eye']) x(lin(s[k]), 1);
     v(Math.max(0, PATTERNS.indexOf(s.pattern)), s.strength, s.scale, s.softness); v(s.seed, s.pale, s.variation, .017 * Math.sqrt(Math.max(.3, s.length)) / (.45 + .7 * s.density));
     v(2 * R, 2 * R, 2.6 * Math.max(.6, .8 / Math.max(.25, quality)), 0);
@@ -205,7 +210,10 @@ export class FurRenderer {
     const share = Math.min(1, s.density) * quality; const away = Math.hypot(...sub(c.eye, c.at));
     this.layers = share > .01 ? Math.max(1, Math.round((1 + 5 * quality) * Math.min(1, Math.max(.5, 2.4 / away * h / 900)))) : 0;
     v(P[0], P[5], this.nUnder * share, this.nGuard * share); v(this.layers, share / Math.max(quality, .01), 0, 0);
-    this.device.queue.writeBuffer(this.ubo, 0, u); this.device.queue.writeBuffer(this.postUbo, 0, new Float32Array([s.exposure, 1, 0, 0]));
+    this.device.queue.writeBuffer(this.ubo, 0, u);
+    // exposure settles within half a second, and in time for the last frame of a view that rests
+    const dt = Math.max(0, time - (this.lastTime ?? time)); this.lastTime = time; const curve = CURVES[s.curve] ?? CURVES.tony; if (this.snap || this.lastCurve !== curve) this.device.queue.writeBuffer(this.bExposure, 0, new Float32Array(4)); this.snap = false; this.lastCurve = curve;
+    this.device.queue.writeBuffer(this.postUbo, 0, new Float32Array([s.exposure, 1, this.hdr ? HDR_TOP : 1, curve.id, s.auto, Math.max(.12, 1 - Math.exp(-6 * dt)), curve.goal, curve.lift]));
   }
   #targets() {
     const w = this.canvas.width, h = this.canvas.height; if (this.tw === w && this.th === h) return;
@@ -215,7 +223,9 @@ export class FurRenderer {
     const half = this.device.createTexture({ size: [Math.ceil(w / 2), Math.ceil(h / 2)], format: 'depth32float', usage: 20 }); this.tex.push(half); this.vBody = half.createView(); this.bindMesh();
     [this.vMs, this.vZ, this.vOne, this.vAcc] = this.tex.map(t => t.createView());
     this.gAcc = this.device.createBindGroup({ layout: this.pAcc.getBindGroupLayout(0), entries: [{ binding: 0, resource: this.vOne }] });
-    this.gShow = this.device.createBindGroup({ layout: this.pShow.getBindGroupLayout(0), entries: [{ binding: 0, resource: this.vAcc }, { binding: 1, resource: { buffer: this.postUbo } }] });
+    const bind = (p, ...b) => this.device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: b.map(([binding, r]) => ({ binding, resource: r instanceof GPUBuffer ? { buffer: r } : r })) });
+    this.gShow = bind(this.pShow, [0, this.vAcc], [1, this.postUbo], [2, this.bExposure], [3, this.vTony], [4, this.scatter[11]]);
+    this.gMeasure = bind(this.cMeasure, [0, this.vAcc], [2, this.bBins]); this.gSettle = bind(this.cSettle, [1, this.postUbo], [2, this.bBins], [3, this.bExposure]);
   }
 
   // Draw one frame. quality 0..1 scales the share of hairs drawn; hairs get wider to keep coverage.
@@ -249,7 +259,7 @@ export class FurRenderer {
       c.setPipeline(this.cTally); c.setBindGroup(0, this.g.tally); c.dispatchWorkgroups(1); c.end();
       if (!this.counting) e.copyBufferToBuffer(this.bArgs, 0, this.bCount, 0, 64);
     }
-    const p = e.beginRenderPass({ colorAttachments: [{ view: this.vMs, resolveTarget: this.vOne, loadOp: 'clear', storeOp: 'discard', clearValue: [0, 0, 0, 1] }],
+    const p = e.beginRenderPass({ colorAttachments: [{ view: this.vMs, resolveTarget: this.vOne, loadOp: 'clear', storeOp: 'discard', clearValue: [0, 0, 0, 0] }],
       depthStencilAttachment: { view: this.vZ, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' }, timestampWrites: busy ? { querySet: this.qs, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } : undefined });
     p.setPipeline(this.pBody); p.setBindGroup(0, this.g.body); p.setIndexBuffer(this.bIdx, 'uint32');
     for (const g of this.mesh.groups) if (g.count) p.drawIndexed(g.count, 1, g.start, 0, MATERIALS[g.name] ?? 0);
@@ -259,12 +269,21 @@ export class FurRenderer {
     p.setPipeline(this.pStage); p.setBindGroup(0, this.g.stage); p.draw(3); p.end();
     const a = e.beginRenderPass({ colorAttachments: [{ view: this.vAcc, loadOp: this.accum ? 'load' : 'clear', storeOp: 'store' }] }), k = 1 / (this.accum + 1);
     a.setPipeline(this.pAcc); a.setBindGroup(0, this.gAcc); a.setBlendConstant([k, k, k, k]); a.draw(3); a.end();
+    const m = e.beginComputePass(); m.setPipeline(this.cMeasure); m.setBindGroup(0, this.gMeasure); m.dispatchWorkgroups(16, 16); m.setPipeline(this.cSettle); m.setBindGroup(0, this.gSettle); m.dispatchWorkgroups(1); m.end();
     const s = e.beginRenderPass({ colorAttachments: [{ view: this.ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }] });
     s.setPipeline(this.pShow); s.setBindGroup(0, this.gShow); s.draw(3); s.end();
     if (busy) { e.resolveQuerySet(this.qs, 0, 2, this.qb, 0); e.copyBufferToBuffer(this.qb, 0, this.qr, 0, 16); }
     const count = !this.accum && !this.counting; this.device.queue.submit([e.finish()]); this.accum++;
     if (count) { this.counting = true; this.bCount.mapAsync(1).then(() => { const n = new Uint32Array(this.bCount.getMappedRange()); this.drawn = (n[1] + n[9]) * FINE; this.bCount.unmap(); this.counting = false; }, () => {}); }
     if (busy) { this.reading = true; this.qr.mapAsync(1).then(() => { const t = new BigUint64Array(this.qr.getMappedRange()); this.gpuMs = Number(t[1] - t[0]) / 1e6; this.qr.unmap(); this.reading = false; }, () => {}); }
+  }
+  // Highlights brighter than normal white, on screens and browsers that offer it. Returns whether it is on.
+  async setHdr(on) {
+    const plain = navigator.gpu.getPreferredCanvasFormat(), set = (format, mode) => this.ctx.configure({ device: this.device, format, alphaMode: 'opaque', toneMapping: { mode } });
+    let format = on ? 'rgba16float' : plain; const show = await this.showIn(format);
+    set(format, on ? 'extended' : 'standard');
+    if (on && this.ctx.getConfiguration?.()?.toneMapping?.mode !== 'extended') { set(this.format, 'standard'); return this.hdr; } // an older browser would clip the highlights
+    this.format = format; this.pShow = show; this.hdr = on; this.tw = 0; return on;
   }
   destroy() { this.device.destroy(); }
 }

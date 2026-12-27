@@ -17,7 +17,7 @@ function read(o) { // accepts a saved design, or the older text that held only b
   const range = Object.fromEntries(Object.values(PANES).flat().filter(r => r[0] === 's').map(r => [r[1], r]));
   for (const k in LOOK) { const v = l?.[k], d = LOOK[k]; if (typeof v !== typeof d) continue;
     if (typeof v === 'number') { if (Number.isFinite(v)) out.look[k] = range[k] ? Math.min(range[k][4], Math.max(range[k][3], v)) : v; }
-    else if (d[0] === '#' ? /^#[0-9a-f]{6}$/i.test(v) : k === 'env' ? Object.hasOwn(ENVIRONMENTS, v) : v.length < 20) out.look[k] = v; }
+    else if (d[0] === '#' ? /^#[0-9a-f]{6}$/i.test(v) : k === 'env' ? Object.hasOwn(ENVIRONMENTS, v) : k === 'curve' ? ['tony', 'neutral'].includes(v) : v.length < 20) out.look[k] = v; }
   return n ? out : null;
 }
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(snap())); } catch {} $('undo').disabled = !past.length; $('redo').disabled = !future.length; };
@@ -83,6 +83,8 @@ const rein = () => { const c = (v, a, b) => Math.min(b, Math.max(a, v)); goal.pi
 
 // ---------------------------------------------------------------- panel
 const syncs = [], sync = () => syncs.forEach(f => f());
+const hdrScreen = matchMedia('(dynamic-range: high)'); let hdr = false; try { hdr = localStorage.getItem(KEY + '-hdr') === 'on'; } catch {}
+async function applyHdr() { const on = hdr && hdrScreen.matches; if (fur && !!fur.hdr !== on) { await fur.setHdr(on); still = 0; } } // belongs to this screen, so it is not part of a design
 let quality = 'auto', level = 3, lowRes = false, test = null;
 function slider({ id, label, min, max, step, def, get, set, words }) {
   const out = el('output', { htmlFor: id }), i = el('input', { type: 'range', id, min, max, step, title: 'Double-click to return to the starting value', oninput: () => set(+i.value, false), onchange: commit, ondblclick: () => set(def, true) });
@@ -99,6 +101,7 @@ const make = {
   coats: () => { const names = Object.keys(COATS), box = el('div', { className: 'coats' }, ...names.map(n => { const c = COATS[n], i = el('i'); i.style.background = `conic-gradient(from 200deg,${c.mark} 0 30%,${c.base} 34% 72%,${c.paleColor} 76% 100%)`; return el('button', { onclick: () => change({}, { ...c, strength: 1 }) }, i, n); })); pressed(box, names, n => Object.keys(COATS[n]).every(k => L[k] === COATS[n][k])); return box; },
   shuffle: () => el('button', { className: 'shuffle', textContent: 'New random layout', onclick: () => change({}, { seed: 1 + Math.floor(Math.random() * 98) }) }),
   quality: () => el('div', {}, chips({ auto: 'Automatic', 1: 'Fewer', 3: 'Many', 4: 'All' }, v => { quality = v; if (v !== 'auto') level = +v; still = 0; sync(); }, v => String(quality) === v), el('p', { className: 'hint', textContent: 'Automatic draws fewer hairs while things move if your graphics card needs it, then sharpens when you stop.' })),
+  hdr: () => { const box = el('section', {}, el('h2', { textContent: 'HDR screen' }), chips({ off: 'Off', on: 'On' }, v => { hdr = v === 'on'; try { localStorage.setItem(KEY + '-hdr', v); } catch {} sync(); applyHdr().catch(fail); }, v => v === (hdr ? 'on' : 'off')), el('p', { className: 'hint', textContent: 'Lets highlights shine brighter than normal white.' })), show = () => { box.hidden = !hdrScreen.matches; }; show(); hdrScreen.addEventListener('change', () => { show(); applyHdr().catch(fail); }); return box; },
   speed: () => el('div', {}, el('button', { id: 'go', className: 'plain', textContent: 'Run a 4 second speed test', onclick: () => { if (!fur) return; test = { t0: performance.now(), yaw: cam.yaw, n: 0, gpu: [] }; $('speed').textContent = 'Turning the camera.'; } }), el('p', { id: 'speed', role: 'status', className: 'hint' })),
 };
 function shape(which) {
@@ -132,7 +135,7 @@ addEventListener('keydown', e => { if (e.key !== 'Escape') return; const b = Obj
   $('more').append(el('section', {}, el('h2', { textContent: 'Save or load' }), text, el('div', { className: 'pre' },
     el('button', { id: 'copy', textContent: 'Copy', onclick: async () => { const pick = (o, d) => Object.fromEntries(Object.entries(o).filter(([k, v]) => v !== d[k]).map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(3) : v])); text.value = JSON.stringify({ v: VERSION, body: pick(B, DEFAULTS), look: pick(L, LOOK), ...(S.base === 'original' ? {} : { base: S.base }), ...(S.pose === 'stand' ? {} : { pose: S.pose, flip: S.flip }) }); try { await navigator.clipboard.writeText(text.value); note.textContent = 'Copied. Your last design is also remembered in this browser.'; } catch { text.select(); note.textContent = 'Select the text above and copy it.'; } } }),
     el('button', { id: 'load', textContent: 'Load', onclick: () => { const s = read(text.value); if (s) { change(s.body, s.look, true, s); refit(); note.textContent = 'Loaded.'; } else note.textContent = 'That text is not a werewolf design. Paste the whole copied text, including the braces.'; } }), el('button', { id: 'reset', textContent: 'Start over' })), note),
-    el('section', {}, el('h2', { textContent: 'Hairs drawn' }), make.quality(), make.speed()));
+    el('section', {}, el('h2', { textContent: 'Hairs drawn' }), make.quality(), make.speed()), make.hdr());
 }
 $('cams').append(...chips(Object.fromEntries(Object.keys(VIEWS).map(n => [n, n])), n => { if (model) { frame(n); if (!wide.matches) menu(); } }).children); pressed($('cams'), Object.keys(VIEWS), n => view === n);
 $('looks').append(...chips({ fur: 'Fur', bare: 'Bare skin' }, v => { bare = v === 'bare'; push(); }).children); pressed($('looks'), ['fur', 'bare'], v => (v === 'bare') === bare);
@@ -193,6 +196,7 @@ async function start(data) {
   let old; try { old = localStorage.getItem(KEY); } catch {} const s = read(data?.design) || read(old); if (s) { B = s.body; L = s.look; S = { base: s.base, pose: s.pose, flip: s.flip }; } kept = snap(); sync(); show(wide.matches || data?.tab ? (Object.hasOwn(TABS, data?.tab) ? data.tab : 'Body') : null);
   try {
     fur = await FurRenderer.create(canvas, { onLost: m => fail(new Error(m || 'The graphics card was reset.')) });
+    await applyHdr();
     try { model = await WerewolfModel.load('werewolf.bin', n => { $('mp').value = Math.min(.9, n / 5867876); $('mb').textContent = `Loading the model, ${(n / 1e6).toFixed(1)} MB of 5.9 MB.`; }); } catch (e) { e.code = 'load'; throw e; }
     $('mb').textContent = 'Placing 640,000 hairs.'; await new Promise(r => setTimeout(r, 30));
     await fur.setMesh({ ...model.arrays, groups: model.groups }); model.set(B).setPose(S.pose, S.flip); model.version || model.update(); shapeChanged(); push();
