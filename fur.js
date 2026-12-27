@@ -117,7 +117,7 @@ export class FurRenderer {
     this.g = {
       clump: bg(this.cClump, { ...mesh, 5: this.bCSeed, 6: this.bClump }), strand: bg(this.cStrand, { ...mesh, 5: this.bSeed, 6: this.bClump, 7: this.bStrand }),
       under: bg(this.pUnder, { ...st, ...seen, ...light, ...this.scatter }), guard: bg(this.pGuard, { ...st, ...seen, ...light, ...this.scatter }), stage: bg(this.pStage, { 0: this.ubo, ...light }),
-      tally: bg(this.cTally, { 2: this.bSeen, 3: this.bArgs }), depth: bg(this.pDepth, { 0: this.ubo, 1: this.bPos }), skin: bg(this.cSkin, { 0: this.ubo, 2: this.bNrm, 4: this.bFix, 7: this.bCoat }), down: bg(this.pDown, { ...mesh, 5: this.bCoat, ...light, ...this.scatter }),
+      tally: bg(this.cTally, { 2: this.bSeen, 3: this.bArgs }), depth: bg(this.pDepth, { 0: this.ubo, 1: this.bPos }), skin: bg(this.cSkin, { 0: this.ubo, 1: this.bPos, 2: this.bNrm, 4: this.bFix, 7: this.bCoat }), down: bg(this.pDown, { ...mesh, 5: this.bCoat, ...light, ...this.scatter }),
       body: bg(this.pBody, { 0: this.ubo, 1: this.bPos, 2: this.bNrm, 4: this.bFix, ...light }),
       sUnder: this.sUnder.map(p => bg(p, st)), sGuard: this.sGuard.map(p => bg(p, st)), sBody: this.sBody.map(p => bg(p, { 0: this.ubo, 1: this.bPos })),
     };

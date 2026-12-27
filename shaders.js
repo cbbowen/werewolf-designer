@@ -66,7 +66,7 @@ fn squeeze(c0: vec3f) -> vec3f {
 // Coat patterns. Runs per strand (compute) and per vertex (skin below the fur).
 export const PATTERN = /* wgsl */`
 struct Coat { root: vec3f, mid: vec3f, tip: vec3f };
-fn pattern(rest: vec3f, n: vec3f, a: vec4f, b: vec4f, c: vec4f, d: vec4f, r1: f32, r2: f32) -> Coat {
+fn pattern(rest: vec3f, n: vec3f, a: vec4f, b: vec4f, c: vec4f, d: vec4f, tuft: f32, r1: f32, r2: f32) -> Coat {
   // a: muzzle head neck ears | b: back belly arms legs | c: hands feet tail bare | d: chest dark - -
   let seed = g.pat2.x * vec3f(3.17, 5.71, 7.3);
   let p = vec3f(abs(rest.x), rest.y, rest.z);
@@ -80,6 +80,7 @@ fn pattern(rest: vec3f, n: vec3f, a: vec4f, b: vec4f, c: vec4f, d: vec4f, r1: f3
   let limbOuter = clamp(n.x * sign(rest.x) * .6 - n.z * .5 , -1., 1.);
   var dorsal = b.x * 1. + b.y * (.12 - .62 * smoothstep(.45, .95, n.z)) + a.z * (back * .85 + .3) + (b.z + b.w) * (limbOuter * .8 + .06)
              + d.x * (.3 - .5 * smoothstep(.5, .95, n.z)) + c.z * (back * .5 + .45) + a.y * (n.y * .9 + .15) + a.x * (n.y * .8 - .1) + a.w * (-n.z * .6 + .3) - (c.x + c.y) * .1;
+  dorsal = mix(dorsal, .6, tuft); // added tufts take the coat of the crotch, which measures .6 here
 
   // pale underside: belly, inner limbs, cheeks, chin; shared by all patterns
   var pale = smoothstep(.15 - soft, .15 + soft, -dorsal + wob * .7 - .05);
@@ -148,14 +149,14 @@ struct Clump { p: vec3f, len: f32, m: vec3f, r: f32, t: vec3f, pad: f32 };
 @group(0) @binding(7) var<storage, read_write> strandsOut: array<vec4u>;
 override GUARD_START: u32 = 0u;
 
-struct Root { p: vec3f, n: vec3f, ao: f32, dir: vec3f, len: f32, rest: vec3f, a: vec4f, b: vec4f, c: vec4f, d: vec4f };
+struct Root { p: vec3f, n: vec3f, ao: f32, dir: vec3f, len: f32, rest: vec3f, a: vec4f, b: vec4f, c: vec4f, d: vec4f, tuft: f32 };
 fn root(s: Seed) -> Root {
   let u = unpack2x16unorm(s.bary); let w = vec3f(1. - u.x - u.y, u.x, u.y);
   let n = nrm[s.i0] * w.x + nrm[s.i1] * w.y + nrm[s.i2] * w.z;
   let q = grm[s.i0] * w.x + grm[s.i1] * w.y + grm[s.i2] * w.z;
   let f0 = fixed_[s.i0]; let f1 = fixed_[s.i1]; let f2 = fixed_[s.i2];
   var r: Root;
-  r.p = (pos[s.i0] * w.x + pos[s.i1] * w.y + pos[s.i2] * w.z).xyz;
+  let p = pos[s.i0] * w.x + pos[s.i1] * w.y + pos[s.i2] * w.z; r.p = p.xyz; r.tuft = p.w;
   r.n = safeN(n.xyz); r.ao = n.w;
   r.dir = safeN(q.xyz - r.n * dot(q.xyz, r.n) + vec3f(0., -1e-4, 0.));
   r.rest = f0.rest * w.x + f1.rest * w.y + f2.rest * w.z;
@@ -213,7 +214,7 @@ fn bend(r: Root, len: f32, r1: f32, r2: f32, spread: f32) -> Curve {
     let amt = fly * g.fur.y * smoothstep(.006, .06, r.len) * select(mix(.35, .95, cl.r), mix(.7, 1., cl.r), k == 0u) * select(.8, 1., guard);
     pt = mix(pt, tgt, amt * q); pm = mix(pm, mid, amt * .42 * q);
   }
-  let col = pattern(r.rest, r.n, r.a, r.b, r.c, r.d, r1, r2);
+  let col = pattern(r.rest, r.n, r.a, r.b, r.c, r.d, r.tuft, r1, r2);
   let tone = mix(.62, 1.22, hash11(id * 4u + 3u)); let relH = clamp(len / max(r.len, 1e-4), 0., 1.);
   let under = select(1., 0., guard);
   let cr = mix(col.root, g.cUnder.rgb, under * .6);
@@ -230,7 +231,7 @@ fn bend(r: Root, len: f32, r1: f32, r2: f32, spread: f32) -> Curve {
 // Coat colour at every vertex, for the undercoat layers.
 @compute @workgroup_size(64) fn skinPass(@builtin(global_invocation_id) id: vec3u) {
   let v = id.x; if (v >= arrayLength(&fixed_)) { return; }
-  let f = fixed_[v]; let k = pattern(f.rest, nrm[v].xyz, unpack4x8unorm(f.ra), unpack4x8unorm(f.rb), unpack4x8unorm(f.rc), unpack4x8unorm(f.rd), .5, .5);
+  let f = fixed_[v]; let k = pattern(f.rest, nrm[v].xyz, unpack4x8unorm(f.ra), unpack4x8unorm(f.rb), unpack4x8unorm(f.rc), unpack4x8unorm(f.rd), pos[v].w, .5, .5);
   strandsOut[v] = vec4u(packc(k.root), packc(k.mid), 0u, 0u);
 }
 fn q0(r: Root) -> f32 { return max(r.len / max(g.fur.x, .2), .002); }
@@ -540,7 +541,7 @@ struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) n:
   let f = fixed_[v]; let N = nrm[v]; var o: V;
   o.w = pos[v].xyz; o.pos = g.vp * vec4f(o.w, 1.); o.n = N.xyz; o.ao = N.w; o.kind = kind; o.rest = f.rest;
   let c = unpack4x8unorm(f.rc); o.bare = c.w; let dk = unpack4x8unorm(f.rd); o.dark = dk.y; o.nose = dk.w;
-  let k = pattern(f.rest, N.xyz, unpack4x8unorm(f.ra), unpack4x8unorm(f.rb), c, dk, .5, .5);
+  let k = pattern(f.rest, N.xyz, unpack4x8unorm(f.ra), unpack4x8unorm(f.rb), c, dk, pos[v].w, .5, .5);
   o.col = mix(k.root, k.mid, .4);
   return o;
 }
