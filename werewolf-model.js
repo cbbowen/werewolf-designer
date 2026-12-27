@@ -4,8 +4,8 @@
 // Space: metres, right handed, Y up, face toward +Z, the creature's left is +X, feet at y = 0.
 // Topology and vertex order never change; sliders rewrite position, normal and groom only.
 
-import { POSES, REST, solve, blend, bones, quatOf, bakeFingers, curlFingers } from './pose.js';
-export { POSES };
+import { POSES, POSE_GROUPS, REST, solve, blend, bones, quatOf, bakeFingers, curlFingers } from './pose.js';
+export { POSES, POSE_GROUPS };
 
 // ---------------------------------------------------------------- sliders
 // unit '%' sliders run -1..1 around the sculpted default; the rest say what they are.

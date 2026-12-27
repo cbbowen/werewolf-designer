@@ -1,4 +1,4 @@
-import { WerewolfModel, PARAMS, DEFAULTS, POSES, VERSION, upgrade } from './werewolf-model.js';
+import { WerewolfModel, PARAMS, DEFAULTS, POSES, POSE_GROUPS, VERSION, upgrade } from './werewolf-model.js';
 import { FurRenderer, DEFAULTS as FUR, ENVIRONMENTS } from './fur.js';
 import { BASES, COATS, LIGHTS, PRESETS, PANES } from './choices.js';
 const LOOK = { ...FUR, fluff: 1, chestTuft: 0, trail: 0, pits: 0 }; // the tufts are the model's own fur settings, the rest belong to the renderer
@@ -116,8 +116,8 @@ function shape(which) {
   return box;
 }
 function pane(rows) { const box = el('div'); let sec; for (const [k, ...a] of rows) { if (k === 'h') { sec = el('section', {}, el('h2', { textContent: a[0] })); box.append(sec); } else sec.append(make[k](...a)); } return box; }
-const poses = () => { const names = Object.keys(POSES), b = el('button', { id: 'flip', textContent: 'Flip left and right', onclick: () => change({}, {}, true, { ...S, flip: !S.flip }) }); syncs.push(() => { b.setAttribute('aria-pressed', S.flip); b.disabled = S.pose === 'stand'; });
-  return el('div', {}, el('section', {}, chips(Object.fromEntries(names.map(n => [n, POSES[n].label])), n => change({}, {}, true, { ...S, pose: n }), n => S.pose === n, 'chips poses'), el('div', { className: 'pre' }, b))); };
+const poses = () => { const b = el('button', { id: 'flip', textContent: 'Flip left and right', onclick: () => change({}, {}, true, { ...S, flip: !S.flip }) }); syncs.push(() => { b.setAttribute('aria-pressed', S.flip); b.disabled = S.pose === 'stand'; });
+  return el('div', {}, ...Object.entries(POSE_GROUPS).map(([title, names]) => el('section', {}, el('h2', { textContent: title }), chips(Object.fromEntries(names.map(n => [n, POSES[n].label])), n => change({}, {}, true, { ...S, pose: n }), n => S.pose === n, 'chips poses'))), el('section', {}, el('div', { className: 'pre' }, b))); };
 const TABS = { Body: shape('body'), Face: shape('face'), Pose: poses(), ...Object.fromEntries(Object.entries(PANES).map(([n, r]) => [n, pane(r)])) };
 for (const [n, box] of Object.entries(TABS)) { box.id = 'pane-' + n; box.setAttribute('role', 'tabpanel'); box.setAttribute('aria-labelledby', 'tab-' + n); box.hidden = true; $('list').append(box); $('tabs').append(el('button', { id: 'tab-' + n, role: 'tab', textContent: n, 'aria-controls': box.id, onclick: () => show(n === tab && !$('panel').hidden ? null : n) })); }
 function show(n) { // open a tab, or with null put the controls away
