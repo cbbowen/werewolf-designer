@@ -19,7 +19,8 @@ struct Globals {
   tint: vec4f,       // pull of the second highlight toward pigment colour, -, -, -
   gloss: vec4f,      // scale tilt (radians), second highlight, index shift and swing of oval hairs
   view: vec4f,       // lens x, lens y, undercoat strands to draw, guard strands to draw
-  soft: vec4f,       // undercoat layers, density, -, -
+  soft: vec4f,       // undercoat layers, density, how closely long hair follows the body, -
+  box: vec4f,        // corner of the body field, size of its cells (m)
 };
 
 fn hash11(n: u32) -> f32 { var x = n * 747796405u + 2891336453u; x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u; return f32((x >> 22u) ^ x) / 4294967295.0; }
@@ -139,6 +140,52 @@ struct Fixed { rest: vec3f, ra: u32, rb: u32, rc: u32, rd: u32, p1: u32 };
 @group(0) @binding(4) var<storage, read> fixed_: array<Fixed>;
 `;
 
+// Distance from the skin on a coarse grid around the body, made again when the mesh changes. "splat" notes a vertex in each cell the
+// skin passes through, "spread" hands the nearest vertex on to the cells around, "settle" turns those into a smooth distance
+// (negative inside) and the direction away from the skin. A direction shorter than 1 marks thin parts, such as ears, where sides disagree.
+export const FIELD = { x: 80, y: 112, z: 64 };
+export const BODY_FIELD = /* wgsl */`
+const DIM = vec3i(${FIELD.x}, ${FIELD.y}, ${FIELD.z}); const NONE = 0u;
+const FULL = 0x20000u; // set in every cell that knows a vertex
+override STEP: i32 = 1;
+@group(0) @binding(0) var<uniform> box: vec4f;
+@group(0) @binding(1) var<storage, read> pos: array<vec4f>;
+@group(0) @binding(2) var<storage, read> nrm: array<vec4f>;
+@group(0) @binding(3) var<storage, read> skin: array<u32>; // vertices that belong to the skin
+@group(0) @binding(4) var<storage, read_write> first: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read_write> src: array<u32>;
+@group(0) @binding(5) var<storage, read_write> dst: array<u32>;
+@group(0) @binding(6) var out: texture_storage_3d<rgba16float, write>;
+fn at(c: vec3i) -> u32 { return u32(c.x + DIM.x * (c.y + DIM.y * c.z)); }
+fn centre(c: vec3i) -> vec3f { return box.xyz + (vec3f(c) + .5) * box.w; }
+fn inside(c: vec3i) -> bool { return all(c >= vec3i(0)) && all(c < DIM); }
+@compute @workgroup_size(64) fn splat(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= arrayLength(&skin)) { return; }
+  let v = skin[id.x]; let p = pos[v].xyz; let c = vec3i(floor((p - box.xyz) / box.w)); if (!inside(c)) { return; }
+  // nearest to the centre wins: closeness in the high bits, vertex in the low 17. An empty cell is 0.
+  atomicMax(&first[at(c)], (u32(32766. - min(distance(p, centre(c)) / box.w, 1.) * 32765.) << 17u) | v);
+}
+@compute @workgroup_size(4, 4, 4) fn spread(@builtin(global_invocation_id) id: vec3u) {
+  let c = vec3i(id); if (!inside(c)) { return; } let x = centre(c); var best = 1e9; var who = NONE;
+  for (var i = 0; i < 27; i++) {
+    let q = c + (vec3i(i % 3, i / 3 % 3, i / 9) - 1) * STEP; if (!inside(q)) { continue; }
+    let k = src[at(q)]; if (k == NONE) { continue; } let v = k & 0x1ffffu; let e = x - pos[v].xyz; let d = dot(e, e); if (d < best) { best = d; who = v | FULL; }
+  }
+  dst[at(c)] = who;
+}
+@compute @workgroup_size(4, 4, 4) fn settle(@builtin(global_invocation_id) id: vec3u) {
+  let c = vec3i(id); if (!inside(c)) { return; } let x = centre(c); let own = src[at(c)] & 0x1ffffu;
+  if (src[at(c)] == NONE) { textureStore(out, c, vec4f(0., 0., 0., .2)); return; }
+  let near = distance(x, pos[own].xyz); var sum = vec4f(0.); var all = 0.;
+  for (var i = 0; i < 27; i++) {
+    let q = c + vec3i(i % 3, i / 3 % 3, i / 9) - 1; if (!inside(q)) { continue; } if (src[at(q)] == NONE) { continue; } let v = src[at(q)] & 0x1ffffu;
+    let e = x - pos[v].xyz; let n = nrm[v].xyz; let l = length(e); let h = dot(e, n); let far = smoothstep(1., 3., l / box.w); let s = select(-1., 1., h >= 0.);
+    let w = exp(-(l - near) / box.w * 2.); all += w; sum += w * vec4f(normalize(mix(n, e / max(l, 1e-5) * s, far * .9)), mix(h, s * l, far));
+  }
+  textureStore(out, c, sum / all);
+}
+`;
+
 // Grows strands from the current mesh. Entry "clumps" runs first, then "strands".
 export const GROW = COMMON + MESH_IN + PATTERN + /* wgsl */`
 struct Seed { i0: u32, i1: u32, i2: u32, bary: u32, ca: u32, cb: u32 };
@@ -147,6 +194,8 @@ struct Clump { p: vec3f, len: f32, m: vec3f, r: f32, t: vec3f, pad: f32 };
 @group(0) @binding(6) var<storage, read_write> outClumps: array<Clump>;
 @group(0) @binding(6) var<storage, read> clumps: array<Clump>;
 @group(0) @binding(7) var<storage, read_write> strandsOut: array<vec4u>;
+@group(0) @binding(8) var field: texture_3d<f32>;
+@group(0) @binding(9) var soften: sampler;
 override GUARD_START: u32 = 0u;
 
 struct Root { p: vec3f, n: vec3f, ao: f32, dir: vec3f, len: f32, rest: vec3f, a: vec4f, b: vec4f, c: vec4f, d: vec4f, tuft: f32 };
@@ -168,6 +217,27 @@ fn root(s: Seed) -> Root {
   return r;
 }
 struct Curve { m: vec3f, t: vec3f };
+fn around(p: vec3f) -> vec4f { return textureSampleLevel(field, soften, (p - g.box.xyz) / (g.box.w * vec3f(textureDimensions(field))), 0.); }
+fn turn(v: vec3f, a: vec3f, b: vec3f) -> vec3f { let w = cross(a, b); return v + cross(w, v) + cross(w, cross(w, v)) / max(1. + dot(a, b), .3); }
+// A hair is groomed as if the skin around its root were flat. This lays long hair on the real body: along its length it keeps
+// the height it would have over flat skin, so it bends down over an edge and is pushed out of whatever rises in front of it.
+// Where the body falls away, the tip also hangs.
+fn gap(h: f32, want: f32) -> f32 { return max(h - want, 0.) + min(h - want * .55, 0.); } // hair that meets the body rests a little closer to it
+fn drape(r: Root, c0: Curve, len: f32, stray: f32) -> Curve {
+  var c = c0; let k = g.soft.z * smoothstep(.015, .05, len); if (k <= 0.) { return c; }
+  let bias = clamp(around(r.p).w, -.02, .02); let hm = dot(c.m, r.n); let ht = dot(c.t, r.n); let loose = 1. + 1.3 * stray * stray; // some hairs and locks stand off more, which keeps the outline shaggy
+  let f = around(r.p + c.m); let sure = length(f.xyz); let up = f.xyz / max(sure, 1e-4);
+  let m = c.m - up * clamp(gap(f.w - bias, hm), -.3 * len, .3 * len) * sure * k;
+  let lm = length(c.m); let rest = c.t - c.m; let lt = length(rest); c.m = safeN(m) * lm;
+  var t = c.m + turn(rest, r.n, safeN(mix(r.n, up, sure * k)));
+  for (var i = 0; i < 3; i++) {
+    let q = around(r.p + t); let s = length(q.xyz); let h = q.w - bias; let room = select(gap(h, ht), max(h - ht * loose, 0.), h > ht);
+    t += q.xyz / max(s, 1e-4) * clamp(-room, -.4 * len, .4 * len) * s * k * select(1., .7, room > 0.);
+    t.y -= clamp(room, 0., g.fur2.z * len * .5) * k;
+    t = c.m + safeN(t - c.m) * lt;
+  }
+  c.t = t; return c;
+}
 fn bend(r: Root, len: f32, r1: f32, r2: f32, spread: f32) -> Curve {
   let side = cross(r.n, r.dir);
   let d = safeN(r.dir + side * (r1 - .5) * spread + r.n * (r2 - .5) * spread * .4);
@@ -181,7 +251,7 @@ fn bend(r: Root, len: f32, r1: f32, r2: f32, spread: f32) -> Curve {
   c.t.y -= g.fur2.z * len * .55; c.m.y -= g.fur2.z * len * .1;
   let h = dot(c.t, r.n); c.t += r.n * max(.13 * len - h, 0.);
   c.t = safeN(c.t) * min(length(c.t), len * .97);
-  return c;
+  return drape(r, c, len, r1);
 }
 
 @compute @workgroup_size(64) fn clumpPass(@builtin(global_invocation_id) id: vec3u) {

@@ -57,6 +57,12 @@ The fur combines three things, all in `shaders.js` and driven from `fur.js`:
 - Strands (`STRAND`): each is a ribbon that carries five separate hairs with their own width, length, lean and tone. `FINE` sets the number, and must match in both files
 - Choosing what to draw (`CULL`): when the camera or fur changes, a compute pass lists the strands that are in the picture and not behind the body. Far away it keeps fewer and draws them wider (`share`)
 
+## How long fur lies
+
+Hairs are groomed as if the skin around each root were flat. For long hair that is wrong wherever the body curves, so `drape` in `shaders.js` lays each hair on the real body. Along its length it keeps the height it would have over flat skin: it bends down over an edge, hangs where the body falls away, and is pushed out of whatever rises in front of it. Some hairs and locks stand off more, which keeps the outline shaggy. It is a fixed number of steps for each hair, not a simulation, so nothing moves or needs time to settle.
+
+The distance to the body comes from a coarse grid (`BODY_FIELD`, cells of about 2 cm), made on the graphics card when the body or pose changes. Follow the body, under Fur, sets how strong the effect is. `tests/drape.mjs` compares hairs with the real mesh, for every base and pose.
+
 ## Fur tufts
 
 Under Fur, Tufts: a chest line that runs from the ruff to a tuft at the foot of the chest, a treasure trail (a narrow triangle with inward-curving sides whose point climbs with the slider), armpit tufts and the crotch fluff. ×0 turns off all but the crotch fluff. `_bakeTufts` in `werewolf-model.js` marks where the first three grow on the sculpted model, and other base models share its vertices. `setTufts` sets their fur length and writes how far each spot belongs to a tuft into `position.w`, which `pattern` in `shaders.js` uses to give them the crotch's coat colour in every pattern.
