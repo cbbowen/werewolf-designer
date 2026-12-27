@@ -406,10 +406,7 @@ export class WerewolfModel {
     if (!POSES[this.pose].rest && Object.values(POSES[this.pose]).some(a => a?.ground)) for (let n = 0; n < 2; n++) { // set planted hands down by their actual lowest point
       const { D } = bones(goal, J), L = on.lift || [0, 0]; on.lift = this._palms.map((l, s) => { let y = 9; for (const i of l) { this._turn(D, P, i, v); if (v[1] < y) y = v[1]; } return L[s] + floor - .01 - y; }); goal = solve(this.pose, this.flipped, on);
     }
-    const P0 = POSES[this.pose]; for (let s = 0; s < 2; s++) if (!P0.rest && P0.legs?.[(s === 1) !== this.flipped ? 'right' : 'left']?.tip) for (let n = 0; n < 3; n++) { // a foot on its toes stands on its lowest skin
-      const { D } = bones(goal, J), L = on.legLift || [0, 0]; let y = 9; for (const i of this._by[16 + s * 8]) { this._turn(D, P, i, v); if (v[1] < y) y = v[1]; } L[s] += floor - .008 - y; on.legLift = L; goal = solve(this.pose, this.flipped, on);
-    }
-    if (P0.rest) { // settle onto the ground: the resting parts, legs, elbows and hands each by their lowest skin
+    const P0 = POSES[this.pose]; if (P0.rest) { // settle onto the ground: the resting parts, legs, elbows and hands each by their lowest skin
       on.sink = floor + (P0.high || .22) * (J[0][1] - floor) / 1.05 - J[0][1]; on.tailR = .075 * this.base.tail * sc(this._eff.tailBulk, .60, .70); on.arch = 0; on.legLift = [0, 0]; on.propLift = [0, 0]; on.lift = [0, 0]; const f = this.flipped, side = k => { const o = [P0[k]?.left || P0.left || P0.arms, P0[k]?.right || P0.right || P0.arms]; return f ? o.reverse() : o; }, arms = side('arms'), legs = side('legs');
       const swap = b => f && b >= 9 ? b < 17 ? b + 8 : b - 8 : b, rest = P0.rest.map(swap), low = (D, ...b) => { let y = 9; for (const k of b) for (const i of this._by[k]) { this._turn(D, P, i, v); if (v[1] < y) y = v[1]; } return y; };
       for (let n = 0; n < 9; n++) {

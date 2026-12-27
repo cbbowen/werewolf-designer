@@ -12,7 +12,7 @@
 //        or { to: [x, y, z], hold } to bring the wrist that far from the midpoint of the shoulders, in arm lengths, so both hands
 //        can share one wall. With hold it is the middle of the closed fist instead, so both can share one rope
 //        touch can ride on another part of the same side: on: 'shin', 'thigh' ...
-//   legs { foot: [x, y, z] offset, tip: true to stand on the toes of a pitched foot, yaw, pitch, hock: pitch of the long foot bone, knee: direction the knee points }
+//   legs { foot: [x, y, z] offset, yaw, pitch, hock: pitch of the long foot bone, slant: how far its top leans outward, knee: direction the knee points }
 // Poses on the ground have rest: the parts that carry the weight. The body is lowered until their skin touches the ground, and there
 //   legs { at: [x, z] of the paw from the hip in leg lengths, turn: [pitch, yaw, roll] of the whole paw, knee, pitch, hock, lie: true if the shin rests too }
 //        or { kneel: direction of the thigh, yaw, pitch, hock } to stand on that knee, toes on the ground behind
@@ -48,7 +48,7 @@ export const POSES = {
     arms: { touch: [.20, 1.25, -.10], off: [.105, .06, -.05], hand: [-.10, -.62, .78], palm: [-.97, -.05, -.12], elbow: [1, -.1, -.55], grip: 'relaxed' }, legs: { left: { foot: [.12, 0, .04], yaw: .3 }, right: { foot: [.12, 0, .04], yaw: .3 } } },
   lean: { label: 'Leaning', jaw: .06, root: [.02, -.02, 0], pelvis: [-.04, -.08, -.09], spine: [0, 0, -.03], chest: [.02, .04, -.02], neck: [.02, -.10, .08], head: [.02, -.22, .12], tail: [[.2, -.2], [.4, -.4], [.7, -.6]],
     left: { to: [-.04, -.57, .62], hand: [-1, -.30, -.13], palm: [-.08, -.22, -1], elbow: [.81, -1.42, .32], grip: 'around' }, right: { to: [-.02, -.36, .84], hand: [-1, -.41, -.11], palm: [-.29, -.11, -1], elbow: [.50, -1.04, .25], grip: 'around' },
-    legs: { left: { foot: [-.52, 0, .30], tip: true, yaw: -.1, pitch: .7, hock: .7, knee: [-.05, .1, 1] }, right: { foot: [-.02, 0, -.12], yaw: .2 } } },
+    legs: { left: { foot: [-.41, 0, .44], yaw: .26, hock: .29, slant: .39, knee: [.42, .1, 1] }, right: { foot: [-.18, 0, -.28], yaw: .21, hock: .18, slant: .17 } } },
   push: { label: 'Wall push', jaw: .22, lids: -.3, root: [0, -.24, .10], pelvis: [.46, 0, 0], spine: [-.02, 0, 0], chest: [-.04, 0, 0], neck: [.04, .05, 0], head: [.16, .06, 0], tail: [[.75, .1], [.8, .2], [.7, .4]],
     left: { to: [.44, -.18, .90], hand: [.08, 1, .10], palm: [0, 0, 1], elbow: [1, -.7, -.3], grip: 'open' }, right: { to: [-.44, -.10, .90], hand: [.08, 1, .10], palm: [0, 0, 1], elbow: [1, -.7, -.3], grip: 'open' },
     legs: { left: { foot: [.06, 0, .32], yaw: .15, hock: .35, knee: [.2, .5, 1] }, right: { foot: [.04, 0, -.62], yaw: .15, hock: .60 } } },
@@ -121,8 +121,8 @@ export function solve(name, flipped, { J, floor, hand, spread, probe, lift = [0,
   const torso = () => { const more = (v = [0, 0, 0], w) => e(v.map((c, i) => c + bend[i] * extra * w)); place(0, more(P.pelvis, share[0])); place(1, qm(T[0], more(P.spine, share[1]))); place(2, qm(T[1], more(P.chest, share[2]))); };
   // legs first: feet go where the pose says, and the pelvis sinks until both can reach
   const feet = [0, 1].map(s => {
-    const L = legs[s], o = 13 + s * 8, sg = s ? -1 : 1, off = L.foot || [0, 0, 0], yaw = axis([0, 1, 0], (L.yaw || 0) * sg), foot = qm(yaw, axis([1, 0, 0], L.pitch || 0)), meta = qm(yaw, axis([1, 0, 0], L.hock || 0));
-    const at = add(J[o + 3], [off[0] * k * sg, off[1] * k + (L.tip ? legLift[s] : 0), off[2] * k]); return { o, sg, foot, meta, at, ankle: sub(at, rot(meta, seg(o + 2, o + 3))), pole: rot(yaw, [(L.knee?.[0] ?? .22) * sg, L.knee?.[1] ?? .1, L.knee?.[2] ?? 1]) };
+    const L = legs[s], o = 13 + s * 8, sg = s ? -1 : 1, off = L.foot || [0, 0, 0], yaw = axis([0, 1, 0], (L.yaw || 0) * sg), foot = qm(yaw, axis([1, 0, 0], L.pitch || 0)), meta = qm(qm(yaw, axis([0, 0, 1], -(L.slant || 0) * sg)), axis([1, 0, 0], L.hock || 0));
+    const at = add(J[o + 3], [off[0] * k * sg, off[1] * k, off[2] * k]); return { o, sg, foot, meta, at, ankle: sub(at, rot(meta, seg(o + 2, o + 3))), pole: rot(yaw, [(L.knee?.[0] ?? .22) * sg, L.knee?.[1] ?? .1, L.knee?.[2] ?? 1]) };
   });
   const reach = P.air || down ? 9 : .985; torso();
   if (down) feet.forEach((F, s) => { // paws are set out from the hips, at ground height
