@@ -172,10 +172,10 @@ export class WerewolfModel {
     this._dirty = true; return this;
   }
 
-  // The trail is a narrow triangle standing on the crotch fluff. Up to 1 the slider raises its point to just above the
+  // The trail is a narrow triangle with sides that curve inward, standing on the crotch fluff. Up to 1 the slider raises its point to just above the
   // navel and widens its foot; past 1 only the hair gets longer. Returns how much a spot belongs to it, and the hair length there.
   _trail(v, x, y) {
-    const t = Math.min(v, 1), top = 1.20 + .235 * t, up = (y - 1.14) / (top - 1.14), half = (.045 + .037 * t) * (1 - Math.max(up, 0)), soft = .006 + .25 * half;
+    const t = Math.min(v, 1), top = 1.20 + .235 * t, up = (y - 1.14) / (top - 1.14), half = (.045 + .037 * t) * (1 - cl(up, 0, 1)) ** 1.8, soft = .006 + .25 * half;
     return [up >= 1 ? 0 : sst(half + soft, half - soft, x) * sst(1, .9, up) * sst(1.06, 1.14, y) * sst(0, .1, v), (.13 - .045 * cl(up, 0, 1)) * (v < 1 ? .65 + .35 * v : v)];
   }
 
