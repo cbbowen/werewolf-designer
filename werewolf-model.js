@@ -163,12 +163,20 @@ export class WerewolfModel {
     if (Object.keys(T).every(k => now[k] === T[k])) return this; this.tufts = now;
     const { groom: G, regionsD: D, position: P } = this.arrays; this._fur ??= G.filter((_, i) => i % 4 === 3);
     for (let i = 0; i < this.vertexCount; i++) { const w = D[i * 4 + 2] / 255; if (w) G[i * 4 + 3] = this._fur[i] * (1 + (now.fluff - 1) * w); }
-    // each added tuft: vertex, how much it belongs to the tuft, fur length there. position.w tells the coat how far to take the crotch's colour
+    // each added tuft: vertex, how much it belongs to the tuft, fur length there (the trail works these out from its slider). position.w tells the coat how far to take the crotch's colour
     for (const list of Object.values(this._tufts)) for (let k = 0; k < list.length; k += 3) { const i = list[k]; P[i * 4 + 3] = 0; if (!D[i * 4 + 2]) G[i * 4 + 3] = this._fur[i]; }
     for (const [name, list] of Object.entries(this._tufts)) if (now[name]) for (let k = 0; k < list.length; k += 3) {
-      const i = list[k], w = list[k + 1] * sst(0, .3, now[name]), o = i * 4 + 3; P[o] = Math.max(P[o], Math.min(1, w * 1.6)); G[o] += Math.max(0, list[k + 2] * now[name] - G[o]) * w;
+      const v = now[name], o = list[k] * 4 + 3, [w, len] = name === 'trail' ? this._trail(v, list[k + 1], list[k + 2]) : [list[k + 1] * sst(0, .3, v), list[k + 2] * v];
+      P[o] = Math.max(P[o], Math.min(1, w * 1.6)); G[o] += Math.max(0, len - G[o]) * w;
     }
     this._dirty = true; return this;
+  }
+
+  // The trail is a narrow triangle standing on the crotch fluff. Up to 1 the slider raises its point to just above the
+  // navel and widens its foot; past 1 only the hair gets longer. Returns how much a spot belongs to it, and the hair length there.
+  _trail(v, x, y) {
+    const t = Math.min(v, 1), top = 1.20 + .235 * t, up = (y - 1.14) / (top - 1.14), half = (.045 + .037 * t) * (1 - Math.max(up, 0)), soft = .006 + .25 * half;
+    return [up >= 1 ? 0 : sst(half + soft, half - soft, x) * sst(1, .9, up) * sst(1.06, 1.14, y) * sst(0, .1, v), (.13 - .045 * cl(up, 0, 1)) * (v < 1 ? .65 + .35 * v : v)];
   }
 
   // where the added tufts grow, measured on the sculpted model; other base models share its vertices
@@ -180,9 +188,8 @@ export class WerewolfModel {
         // from the ruff down the breastbone to a tuft at the foot of the chest muscles
         const h = mix(.034, .075, sst(1.64, 1.86, y)), line = sst(h * 1.8, h * .5, x) * sst(1.94, 1.82, y) * sst(1.53, 1.57, y), tuft = sst(1, .25, Math.hypot(x / .115, (y - 1.575) / .1)), w = Math.max(line, tuft);
         if (w > .004) out.chest.push(i, w, mix(.1, .2, tuft));
-        // from the crotch fluff to a point just above the navel
-        const up = cl((y - 1.14) / .27, 0, 1), g = mix(.085, .024, Math.sqrt(up)), t = sst(g * 1.7, g * .5, x) * sst(1.06, 1.14, y) * sst(1.43, 1.37, y);
-        if (t > .004) out.trail.push(i, t, mix(.13, .085, up));
+        // belly skin the trail can cover: how far from the middle, and how high. _trail draws the shape
+        if (x < .13 && y > 1.06 && y < 1.5) out.trail.push(i, x, y);
       }
       // the hollow between the arm and the ribs
       const w = sst(1, .3, Math.hypot((x - .355) / .105, (y - 1.69) / .105, (z - .01) / .14)) * sst(.35, -.25, N[i * 4 + 1]); if (w > .004) out.pits.push(i, w, .14);

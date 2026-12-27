@@ -50,7 +50,7 @@ The fur combines three things, all in `shaders.js` and driven from `fur.js`:
 
 ## Fur tufts
 
-Under Fur, Tufts: a chest line that runs from the ruff to a tuft at the foot of the chest, a treasure trail, armpit tufts and the crotch fluff. ×0 turns off all but the crotch fluff. `_bakeTufts` in `werewolf-model.js` marks where the first three grow on the sculpted model, and other base models share its vertices. `setTufts` sets their fur length and writes how far each spot belongs to a tuft into `position.w`, which `pattern` in `shaders.js` uses to give them the crotch's coat colour in every pattern.
+Under Fur, Tufts: a chest line that runs from the ruff to a tuft at the foot of the chest, a treasure trail (a narrow triangle whose point climbs with the slider), armpit tufts and the crotch fluff. ×0 turns off all but the crotch fluff. `_bakeTufts` in `werewolf-model.js` marks where the first three grow on the sculpted model, and other base models share its vertices. `setTufts` sets their fur length and writes how far each spot belongs to a tuft into `position.w`, which `pattern` in `shaders.js` uses to give them the crotch's coat colour in every pattern.
 
 ## Running it locally
 
