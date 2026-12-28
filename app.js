@@ -1,18 +1,19 @@
 import { WerewolfModel, PARAMS, DEFAULTS, POSES, POSE_GROUPS, VERSION, upgrade } from './werewolf-model.js';
 import { FurRenderer, DEFAULTS as FUR, ENVIRONMENTS } from './fur.js';
-import { BASES, COATS, LIGHTS, PRESETS, PANES } from './choices.js';
+import { BASES, FIRST_BASE, COATS, LIGHTS, PRESETS, PANES } from './choices.js';
 import { MarkMaps, SHAPES, SHAPE_IDS, PLACES, PAINTS, RANGES, MAX_MARKS, placesFor, newMark, cleanMarks, icon } from './marks.js';
 const LOOK = { ...FUR, fluff: 1, chestTuft: 0, trail: 0, pits: 0, earTuft: 1, marks: [] }; // the tufts are the model's own fur settings, the rest belong to the renderer
 const $ = id => document.getElementById(id), KEY = 'werewolf-designer-1', canvas = $('view');
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); for (const k in props) if (k.includes('-') || k === 'role') e.setAttribute(k, props[k]); e.append(...kids); return e; };
 
 // ---------------------------------------------------------------- the design: body and face sliders in B, coat, fur and light in L
-let B = { ...DEFAULTS }, L = { ...LOOK }, S = { base: 'original', pose: 'stand', flip: false }, tab = 'Body', bare = false, model, fur, still = 0;
+let B = { ...DEFAULTS }, L = { ...LOOK }, S = { base: FIRST_BASE, pose: 'stand', flip: false }, tab = 'Body', bare = false, model, fur, still = 0;
 const past = [], future = [], snap = () => ({ v: VERSION, body: { ...B }, look: { ...L }, ...S }), same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 let kept = snap();
 function read(o) { // accepts a saved design, or the older text that held only body sliders
   if (typeof o === 'string') { try { o = JSON.parse(o); } catch { return null; } }
   if (!o || typeof o !== 'object') return null;
+  // no base model named: made before there was a choice, or copied when the original was the default
   const b0 = o.body ?? (o.look ? {} : o), b = upgrade(b0, o.v), l = o.look ?? {}, out = { body: { ...DEFAULTS }, look: { ...LOOK }, base: Object.hasOwn(BASES, o.base) ? o.base : 'original', pose: Object.hasOwn(POSES, o.pose) ? o.pose : 'stand', flip: o.flip === true }; let n = o.body || o.look ? 1 : 0;
   for (const p of PARAMS) if (Number.isFinite(b[p.id])) { out.body[p.id] = Math.min(p.max, Math.max(p.min, b[p.id])); if (Number.isFinite(b0[p.id])) n++; }
   const range = Object.fromEntries(Object.values(PANES).flat().filter(r => r[0] === 's').map(r => [r[1], r]));
@@ -24,21 +25,23 @@ function read(o) { // accepts a saved design, or the older text that held only b
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(snap())); } catch {} $('undo').disabled = !past.length; $('redo').disabled = !future.length; };
 const commit = () => { const now = snap(); if (same(now, kept)) return; past.push(kept); if (past.length > 100) past.shift(); future.length = 0; kept = now; keep(); };
 // fur keeps its proportion to the body; bare skin draws almost no hair and a lighter skin so the form reads
-const dress = () => { const { fluff, chestTuft, trail, pits, earTuft, marks, ...look } = L; model?.setTufts({ fluff, chest: chestTuft, trail, pits, ears: earTuft }); fur?.set({ ...look, length: L.length * (model?.scale ?? 1), ...(bare ? { density: 0, length: .02, under: '#c9bdb2', base: '#c9bdb2' } : {}) }); paint(marks); };
+const tufts = () => model?.setTufts({ fluff: L.fluff, chest: L.chestTuft, trail: L.trail, pits: L.pits, ears: L.earTuft });
+const dress = () => { const { fluff, chestTuft, trail, pits, earTuft, marks, ...look } = L; tufts(); fur?.set({ ...look, length: L.length * (model?.scale ?? 1), ...(bare ? { density: 0, length: .02, under: '#c9bdb2', base: '#c9bdb2' } : {}) }); paint(marks); };
 let maps, painted; function paint(marks) { if (!fur || !model || marks === painted) return; painted = marks; maps ??= new MarkMaps(model); fur.setMarks(maps.draw(marks)).then(() => { still = 0; }, fail); }
 const push = () => { still = 0; sync(); dress(); };
 const change = (body, look, done = true, pose) => { Object.assign(B, body); Object.assign(L, look); const moved = pose && (pose.pose !== S.pose || pose.flip !== S.flip), other = pose?.base && pose.base !== S.base; if (moved || other) S = { base: pose.base ?? S.base, pose: pose.pose, flip: !!pose.flip }; push(); if (moved) strike(); if (other) rebase(); if (done) commit(); };
 const step = (from, to) => { if (!from.length) return; to.push(snap()); const s = from.pop(); B = { ...s.body }; L = { ...s.look }; const moved = s.pose !== S.pose || s.flip !== S.flip, other = s.base !== S.base; S = { base: s.base, pose: s.pose, flip: s.flip }; kept = snap(); push(); if (moved) strike(); if (other) rebase(); keep(); };
 // put the chosen base model on screen: its file is fetched the first time, and the hairs are planted again because the skin is another size
 const shapes = { original: null }; let planting = Promise.resolve(), baseNote = '';
+const baseShape = async k => { if (!(k in shapes)) { const r = await fetch(BASES[k].file); if (!r.ok) throw new Error(r.status); shapes[k] = model.readBase(await r.arrayBuffer()); } return shapes[k]; }, missed = k => `${BASES[k].label} did not load. Check your connection and choose it again.`;
 function rebase() { return planting = planting.then(async () => {
   const want = S.base; if (!model || model.base === shapes[want] || !shapes[want] && model.base === model._own && want === 'original') return;
   try {
-    if (!(want in shapes)) { baseNote = 'Loading.'; sync(); const r = await fetch(BASES[want].file); if (!r.ok) throw new Error(r.status); shapes[want] = model.readBase(await r.arrayBuffer()); }
+    if (!(want in shapes)) { baseNote = 'Loading.'; sync(); await baseShape(want); }
     if (S.base !== want) return; while (busy) await new Promise(r => setTimeout(r, 5)); busy = true;
     try { model.setBase(shapes[want]); model.update(); await fur.setMesh({ ...model.arrays, groups: model.groups }); sent = -1; } finally { busy = false; }
     baseNote = ''; shapeChanged(); push(); frame(view, true, true);
-  } catch (e) { console.error(e); baseNote = `${BASES[want].label} did not load. Check your connection and choose it again.`; if (S.base === want) { S = { ...S, base: Object.keys(shapes).find(k => (shapes[k] ?? model._own) === model.base) }; kept = snap(); keep(); } sync(); }
+  } catch (e) { console.error(e); baseNote = missed(want); if (S.base === want) { S = { ...S, base: Object.keys(shapes).find(k => (shapes[k] ?? model._own) === model.base) }; kept = snap(); keep(); } sync(); }
 }); }
 // take up the chosen pose: the camera goes there at once, the body glides after it
 let glide = null;
@@ -167,7 +170,7 @@ addEventListener('keydown', e => { if (e.key !== 'Escape') return; const b = Obj
 {
   const note = el('div', { id: 'note', role: 'status' }), text = el('textarea', { id: 'design', 'aria-label': 'Design as text', spellcheck: false, placeholder: 'Copy puts your design here as text. To load one, paste it here.' });
   $('more').append(el('section', {}, el('h2', { textContent: 'Save or load' }), text, el('div', { className: 'pre' },
-    el('button', { id: 'copy', textContent: 'Copy', onclick: async () => { const pick = (o, d) => Object.fromEntries(Object.entries(o).filter(([k, v]) => k === 'marks' ? v.length : v !== d[k]).map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(3) : v])); text.value = JSON.stringify({ v: VERSION, body: pick(B, DEFAULTS), look: pick(L, LOOK), ...(S.base === 'original' ? {} : { base: S.base }), ...(S.pose === 'stand' ? {} : { pose: S.pose, flip: S.flip }) }); try { await navigator.clipboard.writeText(text.value); note.textContent = 'Copied. Your last design is also remembered in this browser.'; } catch { text.select(); note.textContent = 'Select the text above and copy it.'; } } }),
+    el('button', { id: 'copy', textContent: 'Copy', onclick: async () => { const pick = (o, d) => Object.fromEntries(Object.entries(o).filter(([k, v]) => k === 'marks' ? v.length : v !== d[k]).map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(3) : v])); text.value = JSON.stringify({ v: VERSION, body: pick(B, DEFAULTS), look: pick(L, LOOK), base: S.base, ...(S.pose === 'stand' ? {} : { pose: S.pose, flip: S.flip }) }); try { await navigator.clipboard.writeText(text.value); note.textContent = 'Copied. Your last design is also remembered in this browser.'; } catch { text.select(); note.textContent = 'Select the text above and copy it.'; } } }),
     el('button', { id: 'load', textContent: 'Load', onclick: () => { const s = read(text.value); if (s) { change(s.body, s.look, true, s); refit(); note.textContent = 'Loaded.'; } else note.textContent = 'That text is not a werewolf design. Paste the whole copied text, including the braces.'; } }), el('button', { id: 'reset', textContent: 'Start over' })), note),
     el('section', {}, el('h2', { textContent: 'Hairs drawn' }), make.quality(), make.speed()), make.hdr());
 }
@@ -234,9 +237,10 @@ async function start(data) {
     fur = await FurRenderer.create(canvas, { onLost: m => fail(new Error(m || 'The graphics card was reset.')) });
     await applyHdr();
     try { model = await WerewolfModel.load('werewolf.bin', n => { $('mp').value = Math.min(.9, n / 5867876); $('mb').textContent = `Loading the model, ${(n / 1e6).toFixed(1)} MB of 5.9 MB.`; }); } catch (e) { e.code = 'load'; throw e; }
+    if (S.base !== 'original') try { model.setBase(await baseShape(S.base)); tufts(); model.update(); } catch (e) { console.error(e); baseNote = missed(S.base); S = { ...S, base: 'original' }; kept = snap(); } // before planting, so the hairs are planted once
     $('mb').textContent = 'Placing 640,000 hairs.'; await new Promise(r => setTimeout(r, 30));
     await fur.setMesh({ ...model.arrays, groups: model.groups }); model.set(B).setPose(S.pose, S.flip); model.version || model.update(); shapeChanged(); push();
-    frame(tab === 'Face' ? 'Face' : 'Three-quarter', true); await rebase(); $('msg').hidden = true; new ResizeObserver(reroom).observe(canvas);
+    frame(tab === 'Face' ? 'Face' : 'Three-quarter', true); $('msg').hidden = true; new ResizeObserver(reroom).observe(canvas);
     window.__ww = { model, fur, cam, goal, advance, size, change, frame, hold: !!window.__ww?.hold, get look() { return L; }, get pose() { return S; }, rebase }; requestAnimationFrame(loop);
   } catch (e) { fail(e); }
 }
