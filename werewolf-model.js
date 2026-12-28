@@ -135,7 +135,7 @@ export class WerewolfModel {
     const bn = i => { let w = 0; for (let k = i * 6; k < i * 6 + 6; k++) if (raw.bones[k] === 12 || raw.bones[k] === 20) w += raw.weights[k]; return w > 60; }; this._fingers = bakeFingers(A.rest, n, bn);
     const on = (...b) => { const o = []; for (let i = 0; i < n; i++) { let w = 0; for (let k = i * 6; k < i * 6 + 6; k++) if (b.includes(raw.bones[k])) w += raw.weights[k]; if (w > 200) o.push(i); } return Uint32Array.from(o); };
     this._soles = on(16, 24).filter(i => !raw.part[i]); this._palms = [on(12), on(20)]; this._by = Array.from({ length: 25 }, () => []); for (let i = 0; i < n; i++) if (!raw.part[i] || raw.bones[i * 6] >= 9) this._by[raw.bones[i * 6]].push(i); // vertices by the bone that moves them most
-    this._bakeHead(); this._bakeGroom(raw.groom); this._canon = A.rest; this._own = { rest: A.rest, joints: JOINT, hand: 1, tail: 1, middle: BASE, low: LOW }; this.base = this._own; this.tufts = { fluff: 1, chest: 0, trail: 0, pits: 0 }; this.update(); this._bakeTufts();
+    this._bakeHead(); this._bakeGroom(raw.groom); this._canon = A.rest; this._own = { rest: A.rest, joints: JOINT, hand: 1, tail: 1, middle: BASE, low: LOW }; this.base = this._own; this.tufts = { fluff: 1, chest: 0, trail: 0, pits: 0, ears: 1 }; this.update(); this._bakeTufts(); this._bakeEars(); this._earFur(1); this._dirty = true; this.update();
   }
 
   /** Read another base model: the same vertices in other places, with its own joints (see README.md). */
@@ -157,7 +157,7 @@ export class WerewolfModel {
   }
   mixPose(t) { t = cl(t, 0, 1); if (t !== this._mix) { this._mix = t; this._dirty = true; } return this; }
 
-  /** Fur tufts. fluff: crotch, 1 = as groomed. chest, trail, pits: 0 = none, 1 = full. Other fur is untouched. */
+  /** Fur tufts. fluff: crotch, 1 = as groomed. chest, trail, pits, ears (the hair inside them): 0 = none, 1 = full. Other fur is untouched. */
   setTufts(values) {
     const T = this.tufts, now = { ...T }; for (const k in T) if (Number.isFinite(values[k])) now[k] = Math.max(0, values[k]);
     if (Object.keys(T).every(k => now[k] === T[k])) return this; this.tufts = now;
@@ -169,7 +169,7 @@ export class WerewolfModel {
       const v = now[name], o = list[k] * 4 + 3, [w, len] = name === 'trail' ? this._trail(v, list[k + 1], list[k + 2]) : [list[k + 1] * sst(0, .3, v), list[k + 2] * v];
       P[o] = Math.max(P[o], Math.min(1, w * 1.6)); G[o] += Math.max(0, len - G[o]) * w;
     }
-    this._dirty = true; return this;
+    this._earFur(now.ears); this._dirty = true; return this;
   }
 
   // The trail is a narrow triangle with sides that curve inward, standing on the crotch fluff. Up to 1 the slider raises its point to just above the
@@ -195,6 +195,35 @@ export class WerewolfModel {
       const w = sst(1, .3, Math.hypot((x - .355) / .105, (y - 1.69) / .105, (z - .01) / .14)) * sst(.35, -.25, N[i * 4 + 1]); if (w > .004) out.pits.push(i, w, .14);
     }
     this._tufts = out;
+  }
+
+  // Ears: short, sleek fur on the back and the rim, and a tuft inside. The tuft is rooted along both edges and the foot of the opening
+  // and is combed inward and up across it, so the hollow stays dark between the two sides. Measured on the sculpted model, like the tufts above.
+  _bakeEars() {
+    const { rest: R, normal: N } = this.arrays, out = [], turn = ([x, y, z]) => [x, y * HC + z * HN, -y * HN + z * HC], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], mix = (a, b, t) => a + (b - a) * t;
+    const WIDE = [[.018, .046], [.027, .034], [.054, .0265], [.072, .0205], [.090, .0115], [.106, .004]]; // half the width of the blade at each height
+    const half = v => { let i = 1; while (i < WIDE.length - 1 && v > WIDE[i][0]) i++; const [a, b] = [WIDE[i - 1], WIDE[i]]; return mix(a[1], b[1], cl((v - a[0]) / (b[0] - a[0]), 0, 1)); };
+    for (let i = 0; i < this.vertexCount; i++) {
+      if (this.part[i]) continue; const sx = R[i * 4] < 0 ? -1 : 1, q = toHead(sx * R[i * 4], R[i * 4 + 1], R[i * 4 + 2]).map((c, k) => c - EAR[k]);
+      const up = dot(q, EAR_UP), side = dot(q, EAR_SIDE), out_ = dot(q, EAR_FWD); if (up < -.03 || Math.abs(side) > .07 || Math.abs(out_) > .07) continue;
+      const face = dot(turn([sx * N[i * 4], N[i * 4 + 1], N[i * 4 + 2]]), EAR_FWD), s = side / half(up), a = Math.abs(s);
+      const blade = sst(.012, .036, up) * sst(1.5, 1.15, a), inner = sst(.15, .55, face) * sst(.008, .026, up) * sst(1.08, .82, a) * sst(.03, .02, Math.abs(out_)), foot = sst(.05, .022, up);
+      // forehead hair in front of the opening is kept short enough not to cover it
+      const apron = sst(.2, .5, face) * sst(-.03, -.005, up) * sst(1.5, 1.1, a) * (1 - blade);
+      if (Math.max(blade, inner, apron) < .004) continue;
+      const len = this.arrays.groom[i * 4 + 3], short = mix(mix(len, Math.min(len, .03), apron), mix(.0095, .007, sst(.03, .09, up)), blade);
+      const edge = sst(.3, .7, a), root = Math.max(edge, foot * .9), tuft = mix(.010, mix(.070, .032, sst(.03, .095, up)), root), hollow = (1 - edge) * (1 - foot * .5) * sst(.085, .045, up);
+      out.push(i, inner, short, tuft, inner * (1 - .85 * hollow));
+      if (inner > .02) { // comb it
+        const d = EAR_UP.map((c, k) => c * mix(.75, .9, foot) - EAR_SIDE[k] * cl(s, -1, 1) * .95 * (1 - .5 * foot) + EAR_FWD[k] * .5), [x, y, z] = d; this._comb(i, sx * x, y * HC - z * HN, y * HN + z * HC, Math.min(1, inner * 1.5));
+        N[i * 4 + 3] *= 1 - .6 * inner * hollow;
+      }
+    }
+    this._ears = out;
+  }
+  _earFur(v) { // position.w below 0 marks the pale tuft inside an ear, for its coat and lift
+    const { groom: G, position: P } = this.arrays, E = this._ears;
+    for (let k = 0; k < E.length; k += 5) { const o = E[k] * 4 + 3, w = E[k + 1], short = E[k + 2]; P[o] = -E[k + 4]; G[o] = short + (Math.max(.006, E[k + 3] * v) - short) * w; }
   }
 
   // ---- bake once: head-space coordinates and falloff masks for every vertex the face sliders can touch
@@ -268,6 +297,13 @@ export class WerewolfModel {
       const gx = g16[i * 3] / 32767, gy = g16[i * 3 + 1] / 32767, gz = g16[i * 3 + 2] / 32767, ga = gx * a[0] + gy * a[1] + gz * a[2], gb = gx * b[0] + gy * b[1] + gz * b[2];
       ab[i * 2] = (ga * bb - gb * c) / det; ab[i * 2 + 1] = (gb * aa - ga * c) / det;
     }
+  }
+
+  // Turn the groom of one vertex toward a direction on the sculpted model.
+  _comb(i, x, y, z, w) {
+    const R = this.arrays.rest, j = this._g1[i], l = this._g2[i], ab = this._gab, D = [x, y, z], a = [0, 1, 2].map(c => R[j * 4 + c] - R[i * 4 + c]), b = [0, 1, 2].map(c => R[l * 4 + c] - R[i * 4 + c]), dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    const old = a.map((v, k) => v * ab[i * 2] + b[k] * ab[i * 2 + 1]), g = nrm(D).map((v, k) => v * w + old[k] * (1 - w)), aa = dot(a, a), bb = dot(b, b), c = dot(a, b), det = aa * bb - c * c, ga = dot(g, a), gb = dot(g, b); if (det <= 0) return;
+    ab[i * 2] = (ga * bb - gb * c) / det; ab[i * 2 + 1] = (gb * aa - ga * c) / det;
   }
 
   _face(P) {

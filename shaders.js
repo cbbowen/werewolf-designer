@@ -17,7 +17,7 @@ struct Globals {
   pat: vec4f,        // type, strength, scale, edge softness
   pat2: vec4f,       // seed, pale amount, variation, shadow extinction (m)
   range: vec4f,      // key shadow depth range (m), rim range, shadow strand width, -
-  tint: vec4f,       // pull of the second highlight toward pigment colour, -, -, -
+  tint: vec4f,       // pull of the second highlight toward pigment colour, light through the ears, -, -
   gloss: vec4f,      // scale tilt (radians), second highlight, index shift and swing of oval hairs
   view: vec4f,       // lens x, lens y, undercoat strands to draw, guard strands to draw
   soft: vec4f,       // undercoat layers, density, how closely long hair follows the body, number of scars and paint marks
@@ -70,7 +70,8 @@ fn squeeze(c0: vec3f) -> vec3f {
 // Coat patterns. Runs per strand (compute) and per vertex (skin below the fur).
 export const PATTERN = /* wgsl */`
 struct Coat { root: vec3f, mid: vec3f, tip: vec3f };
-fn pattern(rest: vec3f, n: vec3f, a: vec4f, b: vec4f, c: vec4f, d: vec4f, tuft: f32, r1: f32, r2: f32) -> Coat {
+fn pattern(rest: vec3f, n: vec3f, a: vec4f, b: vec4f, c: vec4f, d: vec4f, mark_: f32, r1: f32, r2: f32) -> Coat {
+  let tuft = max(mark_, 0.); let inEar = max(-mark_, 0.); // position.w: above 0 in an added tuft, below 0 inside an ear
   // a: muzzle head neck ears | b: back belly arms legs | c: hands feet tail bare | d: chest dark - -
   let seed = g.pat2.x * vec3f(3.17, 5.71, 7.3);
   let p = vec3f(abs(rest.x), rest.y, rest.z);
@@ -90,7 +91,8 @@ fn pattern(rest: vec3f, n: vec3f, a: vec4f, b: vec4f, c: vec4f, d: vec4f, tuft: 
   var pale = smoothstep(.15 - soft, .15 + soft, -dorsal + wob * .7 - .05);
   pale = max(pale, a.x * (1. - smoothstep(-.35, .1, n.y + wob * .4)));
   pale = max(pale, a.y * (1. - smoothstep(-.5, -.05, n.y - n.z * .15 + wob * .5)));
-  pale *= g.pat2.y;
+  pale = max(pale, inEar); pale *= g.pat2.y;
+  dorsal = mix(dorsal, -.6, inEar);
 
   var base = mix(g.cBase.rgb, g.cPale.rgb, pale);
   let mark = g.cMark.rgb;
@@ -120,6 +122,7 @@ fn pattern(rest: vec3f, n: vec3f, a: vec4f, b: vec4f, c: vec4f, d: vec4f, tuft: 
     let s = fbm(rest * mix(9., 2.2, clamp(sc * .5, 0., 1.)) + seed * 1.7);
     m = smoothstep(.5 - soft * .5, .5 + soft * .5, s + (w2 - .5) * .12 + (r1 - .5) * .05);
   }
+  m *= 1. - inEar; tipM *= 1. - inEar;
   var o: Coat;
   var body = mix(base, mark, m * str);
   // strand to strand variation in lightness and warmth
@@ -161,6 +164,8 @@ const MARK_FILL = `if (g.soft.w > .5) { ${Array.from({ length: MAX_MARKS / 2 }, 
 const MARK_OR = 'fn markOr(k: u32, v: u32) -> vec2f { if (f32(k) >= g.soft.w) { return vec2f(AWAY); } return markPlace(k, v); }\n';
 const MARK_LIST = `var spots = array<vec2f, ${MAX_MARKS}>(${Array.from({ length: MAX_MARKS / 2 }, (_, i) => `i.m${i}.xy, i.m${i}.zw`).join(', ')});`;
 
+// How thin the body is here, from the ears region, which rises from the foot of the ear to its tip.
+const THIN = 'fn thin(ears: f32) -> f32 { return smoothstep(.35, .92, ears); }\n';
 const MESH_IN = /* wgsl */`
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var<storage, read> pos: array<vec4f>;
@@ -217,7 +222,7 @@ fn inside(c: vec3i) -> bool { return all(c >= vec3i(0)) && all(c < DIM); }
 `;
 
 // Grows strands from the current mesh. Entry "clumps" runs first, then "strands".
-export const GROW = COMMON + MESH_IN + PATTERN + MARKS + /* wgsl */`
+export const GROW = COMMON + THIN + MESH_IN + PATTERN + MARKS + /* wgsl */`
 struct Seed { i0: u32, i1: u32, i2: u32, bary: u32, ca: u32, cb: u32 };
 struct Clump { p: vec3f, len: f32, m: vec3f, r: f32, t: vec3f, pad: f32 };
 @group(0) @binding(5) var<storage, read> seeds: array<Seed>;
@@ -271,7 +276,7 @@ fn drape(r: Root, c0: Curve, len: f32, stray: f32) -> Curve {
 fn bend(r: Root, len: f32, r1: f32, r2: f32, spread: f32) -> Curve {
   let side = cross(r.n, r.dir);
   let d = safeN(r.dir + side * (r1 - .5) * spread + r.n * (r2 - .5) * spread * .4);
-  let lift = g.fur.z;
+  let lift = g.fur.z + .3 * max(-r.tuft, 0.); // the tuft in an ear stands up from it
   let a0 = safeN(mix(d, r.n, clamp(lift * 1.25 + .16, 0., .97)));
   let a1 = safeN(mix(d, r.n, clamp(lift * .55 - .02, 0., .97)));
   var c: Curve;
@@ -354,7 +359,7 @@ fn stepOn(t: Tri, d: vec3f, u0: vec2f, u1: vec2f, u2: vec2f) -> vec2f { let a = 
   strandsOut[o] = vec4u(bitcast<vec3u>(r.p), packc(mix(cr, paint[0].rgb, paint[0].a)));
   strandsOut[o + 1u] = vec4u(bitcast<vec3u>(pm), packc(mix(cm, paint[1].rgb, paint[1].a) * tone));
   strandsOut[o + 2u] = vec4u(bitcast<vec3u>(pt), packc(mix(ct, paint[2].rgb, paint[2].a) * tone));
-  strandsOut[o + 3u] = vec4u(octE(r.n), pack4x8unorm(vec4f(r.ao, relH, r1, select(.0, 1., guard))), bitcast<u32>(len), bitcast<u32>(wid));
+  strandsOut[o + 3u] = vec4u(octE(r.n), pack4x8unorm(vec4f(r.ao, relH, r1, thin(r.a.w))), bitcast<u32>(len), bitcast<u32>(wid));
 }
 // Coat colour at every vertex, for the undercoat layers.
 @compute @workgroup_size(64) fn skinPass(@builtin(global_invocation_id) id: vec3u) {
@@ -440,6 +445,23 @@ fn through(p: vec3f, map: texture_depth_2d, vp: mat4x4f, range: f32, soft: f32, 
   }
   return s / f32(taps);
 }
+// Light that crosses an ear. Skin and cartilage scatter it until its direction is lost, and blood soaks up all but the reds, so the
+// side away from a lamp glows. "through" is asked again from beyond the ear, so a head or hand in the way still casts its shadow.
+const BLOOD = vec3f(1., .235, .095);
+const EAR = .03; // from one side of an ear to clear of the fur on the other (m)
+fn crossing(p: vec3f, n: vec3f, view: vec3f, thin: f32, L: vec3f, lamp: vec3f, map: texture_depth_2d, vp: mat4x4f, range: f32, h: f32) -> vec3f {
+  let away = smoothstep(.15, -.75, dot(n, L)); if (thin * away <= .01) { return vec3f(0.); }
+  let toward = .75 + .9 * pow(clamp(-dot(view, L), 0., 1.), 3.); // some light keeps going straight on
+  return lamp * pow(BLOOD, vec3f(1.45 - .75 * thin)) * (.6 * g.tint.y * thin * away * toward * through(p + L * EAR, map, vp, range, .006, h, 3).y);
+}
+fn earGlow(p: vec3f, n: vec3f, view: vec3f, thin: f32, h: f32) -> vec3f {
+  if (thin <= .01 || g.tint.y <= 0.) { return vec3f(0.); }
+  return crossing(p, n, view, thin, g.keyDir.xyz, g.keyCol.rgb, keyMap, g.keyVp, g.range.x, h) + crossing(p, n, view, thin, g.rimDir.xyz, g.rimCol.rgb, rimMap, g.rimVp, g.range.y, h);
+}
+// Hair in the glow. Light meets several hairs on its way out, so dark fur, as on the back of most ears, hides most of it.
+fn inGlow(col: vec3f) -> vec3f { return col * min(1., 1.5 * sqrt(dot(col, vec3f(.3, .59, .11)))); }
+// "through" treats an ear as if it were fur and lets white light in. This keeps only what comes around the ear's edge.
+fn earShade(tr: f32, n: vec3f, L: vec3f, thin: f32) -> f32 { return tr * mix(1., smoothstep(.45, .95, tr), thin * smoothstep(.1, -.4, dot(n, L))); }
 `;
 
 // Hair shading after Marschner et al. 2003: each hair is a rough glass cylinder covered in tilted scales.
@@ -622,7 +644,9 @@ struct V { @builtin(position) pos: vec4f, @location(0) @interpolate(perspective,
   let c = mix(mix(c0, c1, smoothstep(0., .5, q.t)), c2, smoothstep(.52, .86, q.t)); o.col = c * c;
   let h = fract(q.misc.z * 17.3 + f32(q.id & 255u) * .618 + g.frame.z * .381966);
   let height = q.t * q.misc.y;
-  let sun = through(q.p, keyMap, g.keyVp, g.range.x, g.frame.w, h, 4); let rim = through(q.p, rimMap, g.rimVp, g.range.y, .004, h, 3); o.glow = wanderBoth(o.col, o.n, sun, rim);
+  var sun = through(q.p, keyMap, g.keyVp, g.range.x, g.frame.w, h, 4); var rim = through(q.p, rimMap, g.rimVp, g.range.y, .004, h, 3); let ear = q.misc.w;
+  if (ear > .01) { sun.x = earShade(sun.x, q.n, g.keyDir.xyz, ear); rim.x = earShade(rim.x, q.n, g.rimDir.xyz, ear); }
+  o.glow = wanderBoth(o.col, o.n, sun, rim) + inGlow(o.col) * earGlow(q.p, q.n, view, ear, h) * exp(-q.len * q.t / .03) * mix(.35, 1., q.t);
   o.lit = vec4f(sun.x, rim.x,
     q.misc.x * mix(.1, 1., pow(height, 1.15)), height);
   o.seed = q.id;
@@ -659,7 +683,7 @@ struct F { @location(0) c: vec4f, @builtin(sample_mask) m: u32 };
 
 // The undercoat: a stack of see-through copies of the skin, each a little higher and leaning with the fur. Fine columns of
 // noise, fixed to the skin, line up from layer to layer and read as dense down between the strands.
-export const down = marked => COMMON + MESH_IN + LIGHT + HAIR + LIT + (marked ? MARKS + MARK_OR : '') + /* wgsl */`
+export const down = marked => COMMON + MESH_IN + THIN + LIGHT + HAIR + LIT + (marked ? MARKS + MARK_OR : '') + /* wgsl */`
 @group(0) @binding(5) var<storage, read> coat: array<vec4u>;
 struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) T: vec3f, @location(2) n: vec3f, @location(3) col: vec3f, @location(4) lit: vec4f, @location(5) rest: vec3f, @location(6) high: f32, @location(7) bare: f32, @location(8) glow: vec3f, ${marked ? MARK_PASS + `@location(${9 + MAX_MARKS / 2}) over: vec3f` : ''} };
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) layer: u32) -> V {
@@ -671,7 +695,9 @@ struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) T:
   let root = unpack4x8unorm(coat[v].x).rgb; let mid = unpack4x8unorm(coat[v].y).rgb;
   o.col = mix(mix(root * root, g.cUnder.rgb, .5) * .8, mid * mid, .5 * h);
   let r = fract(f32(v & 1023u) * .618 + g.frame.z * .381966);
-  let sun = through(o.w, keyMap, g.keyVp, g.range.x, g.frame.w, r, 2); let rim = through(o.w, rimMap, g.rimVp, g.range.y, .004, r, 2); o.glow = wanderBoth(o.col, o.n, sun, rim);
+  var sun = through(o.w, keyMap, g.keyVp, g.range.x, g.frame.w, r, 2); var rim = through(o.w, rimMap, g.rimVp, g.range.y, .004, r, 2); let ear = thin(ra.w);
+  if (ear > .01) { sun.x = earShade(sun.x, o.n, g.keyDir.xyz, ear); rim.x = earShade(rim.x, o.n, g.rimDir.xyz, ear); }
+  o.glow = wanderBoth(o.col, o.n, sun, rim) + inGlow(o.col) * earGlow(o.w, o.n, safeN(g.cam.xyz - o.w), ear, r) * exp(-len * h / .03);
   o.lit = vec4f(sun.x, rim.x, N.w * mix(.06, .36, h * h), h * .4);
   ${marked ? MARK_FILL + ' o.over = q.xyz * len * .6 * h * h;' : ''}
   return o;
@@ -701,12 +727,12 @@ ${marked ? `  // how the flat skin of each mark runs across the picture tells wh
 `;
 
 // Skin below the fur, plus eyes, nose, claws, teeth, mouth (chosen by instance index).
-export const body = marked => COMMON + MESH_IN + PATTERN + LIGHT + (marked ? MARKS + MARK_OR : '') + /* wgsl */`
-struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) col: vec3f, @location(3) bare: f32, @location(4) ao: f32, @location(5) @interpolate(flat) kind: u32, @location(6) rest: vec3f, @location(7) dark: f32, @location(8) nose: f32, ${marked ? MARK_PASS : ''} };
+export const body = marked => COMMON + MESH_IN + PATTERN + THIN + LIGHT + (marked ? MARKS + MARK_OR : '') + /* wgsl */`
+struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) col: vec3f, @location(3) bare: f32, @location(4) ao: f32, @location(5) @interpolate(flat) kind: u32, @location(6) rest: vec3f, @location(7) dark: f32, @location(8) nose: f32, @location(15) ear: f32, ${marked ? MARK_PASS : ''} };
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) kind: u32) -> V {
   let f = fixed_[v]; let N = nrm[v]; var o: V;
   o.w = pos[v].xyz; o.pos = g.vp * vec4f(o.w, 1.); o.n = N.xyz; o.ao = N.w; o.kind = kind; o.rest = f.rest;
-  let c = unpack4x8unorm(f.rc); o.bare = c.w; let dk = unpack4x8unorm(f.rd); o.dark = dk.y; o.nose = dk.w;
+  let c = unpack4x8unorm(f.rc); o.bare = c.w; let dk = unpack4x8unorm(f.rd); o.dark = dk.y; o.nose = dk.w; o.ear = thin(unpack4x8unorm(f.ra).w);
   let k = pattern(f.rest, N.xyz, unpack4x8unorm(f.ra), unpack4x8unorm(f.rb), c, dk, pos[v].w, .5, .5);
   o.col = mix(k.root, k.mid, .4);
   ${marked ? MARK_FILL : ''}
@@ -756,6 +782,9 @@ ${marked ? `    for (var k = 0u; k < u32(g.soft.w); k++) {
     let L = select(g.rimDir.xyz, g.keyDir.xyz, k == 0); let lc = select(g.rimCol.rgb * tr, g.keyCol.rgb * tk, k == 0);
     let nl = max(dot(n, L), 0.); let H = safeN(L + V);
     c += lc * nl * (alb * mix(1., .5, fuzz) + ggx(clamp(dot(n, H), 0., 1.), max(rough * rough, .012)) * (spec + .96 * pow(1. - clamp(dot(H, V), 0., 1.), 5.)) * .25 / max(nl * .5 + nv * .5, .1) * (1. - fuzz));
+  }
+  if (i.kind == 0u && i.ear > .01) { // the skin of the ear itself, with a few darker veins
+    let vein = abs(noise(i.rest * vec3f(95., 40., 95.)) - .5); c += earGlow(i.w, n, V, i.ear, h) * .3 * inGlow(sqrt(i.col)) * mix(.5, 1., smoothstep(.01, .06, vein));
   }
   return vec4f(squeeze(c + glow), 1.);
 }
