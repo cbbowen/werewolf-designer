@@ -1,7 +1,8 @@
 import { WerewolfModel, PARAMS, DEFAULTS, POSES, POSE_GROUPS, VERSION, upgrade } from './werewolf-model.js';
 import { FurRenderer, DEFAULTS as FUR, ENVIRONMENTS } from './fur.js';
 import { BASES, COATS, LIGHTS, PRESETS, PANES } from './choices.js';
-const LOOK = { ...FUR, fluff: 1, chestTuft: 0, trail: 0, pits: 0 }; // the tufts are the model's own fur settings, the rest belong to the renderer
+import { MarkMaps, SHAPES, SHAPE_IDS, PLACES, PAINTS, RANGES, MAX_MARKS, placesFor, newMark, cleanMarks, icon } from './marks.js';
+const LOOK = { ...FUR, fluff: 1, chestTuft: 0, trail: 0, pits: 0, marks: [] }; // the tufts are the model's own fur settings, the rest belong to the renderer
 const $ = id => document.getElementById(id), KEY = 'werewolf-designer-1', canvas = $('view');
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); for (const k in props) if (k.includes('-') || k === 'role') e.setAttribute(k, props[k]); e.append(...kids); return e; };
 
@@ -15,15 +16,16 @@ function read(o) { // accepts a saved design, or the older text that held only b
   const b0 = o.body ?? (o.look ? {} : o), b = upgrade(b0, o.v), l = o.look ?? {}, out = { body: { ...DEFAULTS }, look: { ...LOOK }, base: Object.hasOwn(BASES, o.base) ? o.base : 'original', pose: Object.hasOwn(POSES, o.pose) ? o.pose : 'stand', flip: o.flip === true }; let n = o.body || o.look ? 1 : 0;
   for (const p of PARAMS) if (Number.isFinite(b[p.id])) { out.body[p.id] = Math.min(p.max, Math.max(p.min, b[p.id])); if (Number.isFinite(b0[p.id])) n++; }
   const range = Object.fromEntries(Object.values(PANES).flat().filter(r => r[0] === 's').map(r => [r[1], r]));
-  for (const k in LOOK) { const v = l?.[k], d = LOOK[k]; if (typeof v !== typeof d) continue;
+  for (const k in LOOK) { const v = l?.[k], d = LOOK[k]; if (typeof v !== typeof d || k === 'marks') continue;
     if (typeof v === 'number') { if (Number.isFinite(v)) out.look[k] = range[k] ? Math.min(range[k][4], Math.max(range[k][3], v)) : v; }
     else if (d[0] === '#' ? /^#[0-9a-f]{6}$/i.test(v) : k === 'env' ? Object.hasOwn(ENVIRONMENTS, v) : k === 'curve' ? ['tony', 'neutral'].includes(v) : v.length < 20) out.look[k] = v; }
-  return n ? out : null;
+  out.look.marks = cleanMarks(l?.marks); return n ? out : null;
 }
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(snap())); } catch {} $('undo').disabled = !past.length; $('redo').disabled = !future.length; };
 const commit = () => { const now = snap(); if (same(now, kept)) return; past.push(kept); if (past.length > 100) past.shift(); future.length = 0; kept = now; keep(); };
 // fur keeps its proportion to the body; bare skin draws almost no hair and a lighter skin so the form reads
-const dress = () => { const { fluff, chestTuft, trail, pits, ...look } = L; model?.setTufts({ fluff, chest: chestTuft, trail, pits }); fur?.set({ ...look, length: L.length * (model?.scale ?? 1), ...(bare ? { density: 0, length: .02, under: '#c9bdb2', base: '#c9bdb2' } : {}) }); };
+const dress = () => { const { fluff, chestTuft, trail, pits, marks, ...look } = L; model?.setTufts({ fluff, chest: chestTuft, trail, pits }); fur?.set({ ...look, length: L.length * (model?.scale ?? 1), ...(bare ? { density: 0, length: .02, under: '#c9bdb2', base: '#c9bdb2' } : {}) }); paint(marks); };
+let maps, painted; function paint(marks) { if (!fur || !model || marks === painted) return; painted = marks; maps ??= new MarkMaps(model); fur.setMarks(maps.draw(marks)).then(() => { still = 0; }, fail); }
 const push = () => { still = 0; sync(); dress(); };
 const change = (body, look, done = true, pose) => { Object.assign(B, body); Object.assign(L, look); const moved = pose && (pose.pose !== S.pose || pose.flip !== S.flip), other = pose?.base && pose.base !== S.base; if (moved || other) S = { base: pose.base ?? S.base, pose: pose.pose, flip: !!pose.flip }; push(); if (moved) strike(); if (other) rebase(); if (done) commit(); };
 const step = (from, to) => { if (!from.length) return; to.push(snap()); const s = from.pop(); B = { ...s.body }; L = { ...s.look }; const moved = s.pose !== S.pose || s.flip !== S.flip, other = s.base !== S.base; S = { base: s.base, pose: s.pose, flip: s.flip }; kept = snap(); push(); if (moved) strike(); if (other) rebase(); keep(); };
@@ -118,11 +120,43 @@ function shape(which) {
 function pane(rows) { const box = el('div'); let sec; for (const [k, ...a] of rows) { if (k === 'h') { sec = el('section', {}, el('h2', { textContent: a[0] })); box.append(sec); } else sec.append(make[k](...a)); } return box; }
 const poses = () => { const b = el('button', { id: 'flip', textContent: 'Flip left and right', onclick: () => change({}, {}, true, { ...S, flip: !S.flip }) }); syncs.push(() => { b.setAttribute('aria-pressed', S.flip); b.disabled = S.pose === 'stand'; });
   return el('div', {}, ...Object.entries(POSE_GROUPS).map(([title, names]) => el('section', {}, el('h2', { textContent: title }), chips(Object.fromEntries(names.map(n => [n, POSES[n].label])), n => change({}, {}, true, { ...S, pose: n }), n => S.pose === n, 'chips poses'))), el('section', {}, el('div', { className: 'pre' }, b))); };
-const TABS = { Body: shape('body'), Face: shape('face'), Pose: poses(), ...Object.fromEntries(Object.entries(PANES).map(([n, r]) => [n, pane(r)])) };
+// scars and paint: a list of marks in L.marks, each a ready-made shape on a chosen place. `picked` is the one the controls change
+let picked = 0, close = false;
+function marksPane() {
+  const at = () => Math.min(picked, L.marks.length - 1), cur = () => L.marks[at()], put = (patch, done = true) => change({}, { marks: L.marks.map((m, i) => i === at() ? { ...m, ...patch } : m) }, done);
+  const pic = id => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS(s.namespaceURI, 'path'); s.setAttribute('viewBox', '-1.08 -1.08 2.16 2.16'); s.setAttribute('aria-hidden', 'true'); s.setAttribute('class', 'mark'); p.setAttribute('d', icon(id)); s.append(p); return s; };
+  const face = () => { // bring the camera close to it, and round to its side
+    const m = cur(); if (!m || !model) return; maps ??= new MarkMaps(model); const p = PLACES[m.place], v = maps.vertex(m); if (p.face) return void frame('Face'); if (view === 'Face') frame('Three-quarter');
+    const { position: P, normal: N } = model.arrays, i = v * 4, back = m.place === 'tail', w = v < 0 ? (back ? Math.PI * .85 : m.side === 'right' ? -.6 : .6) : Math.hypot(N[i], N[i + 2]) > .25 ? Math.atan2(N[i], N[i + 2]) : goal.yaw;
+    goal.yaw = w + Math.round((goal.yaw - w) / (2 * Math.PI)) * 2 * Math.PI; goal.pitch = .05; close = true; const g = fit(); goal.s = g.s; fitted = g.dist; goal.dist = g.dist * (v < 0 ? .7 : .5);
+    if (v < 0) { const j = model.joint({ upperArm: 'forearm', forearm: 'hand', thigh: 'shin', shin: 'shin', tail: 'tail2' }[m.place]); goal.t = [g.t[0], j[1], g.t[2]]; } else goal.t = [0, 1, 2].map(k => P[i + k] * .85 + g.t[k] * .15); rein(); still = 0;
+  };
+  const add = id => { if (L.marks.length >= MAX_MARKS) return; picked = L.marks.length; change({}, { marks: [...L.marks, newMark(id)] }); face(); $('list').scrollTop = 0; };
+  const list = el('div', { className: 'chips marks' }), mine = el('section', {}, el('h2', { textContent: 'On this werewolf' }), list), edit = el('div'), full = el('p', { className: 'hint', textContent: `That is the most it can wear, ${MAX_MARKS} at once. Remove one to add another.` });
+  const where = el('div', { className: 'chips poses', id: 'place' }), side = chips({ left: 'Its left', right: 'Its right', both: 'Both' }, v => { put({ side: v }); face(); }, v => cur()?.side === v, 'chips poses'), sides = el('section', { id: 'side' }, el('h2', { textContent: 'Side' }), side);
+  const color = el('input', { type: 'color', id: 'k-paint', oninput: () => put({ color: color.value }, false), onchange: commit }), swatches = el('div', { className: 'swatches' }, ...Object.entries(PAINTS).map(([n, c]) => { const b = el('button', { title: n, 'aria-label': n, onclick: () => put({ color: c }) }, el('i')); b.firstChild.style.background = c; return b; })), paint = el('section', { id: 'paint' }, el('h2', { textContent: 'Paint' }), swatches, el('label', { className: 'own' }, color, 'Any colour'));
+  pressed(swatches, Object.values(PAINTS), c => cur()?.color === c);
+  const pct = v => Math.round(v * 100) + '%', off = (a, b) => v => `${Math.round(Math.abs(v) * 100)}% ${v < 0 ? a : b}`, row = (key, label, fmt) => slider({ id: 'm-' + key, label, min: RANGES[key][0], max: RANGES[key][1], step: key === 'turn' ? 1 : .01, def: RANGES[key][2], get: () => cur()?.[key] ?? RANGES[key][2], set: (v, d) => put({ [key]: v }, d), words: fmt });
+  const age = row('age', 'Age', v => v < .25 ? 'fresh' : v < .5 ? 'healing' : v < .8 ? 'healed' : 'old'), across = row('x', 'Move sideways', off('back', 'forward')), power = row('strength', 'Strength', pct);
+  edit.append(el('section', {}, el('h2', { textContent: 'Place' }), where), sides, paint, el('section', {}, el('h2', { textContent: 'Adjust' }), row('size', 'Size', v => '×' + v.toFixed(2)), row('turn', 'Turn', v => Math.round(v) + '°'), across, row('y', 'Move up or down', off('down', 'up')), power, age,
+    el('div', { className: 'pre' }, el('button', { id: 'unmark', textContent: 'Remove', onclick: () => { const i = at(); picked = Math.max(0, i - 1); change({}, { marks: L.marks.filter((_, k) => k !== i) }); } }), el('button', { id: 'unmarkall', textContent: 'Remove all', onclick: () => { picked = 0; change({}, { marks: [] }); } }))));
+  const grid = scar => { const b = el('div', { className: 'coats shapes' }, ...SHAPE_IDS.filter(id => !!SHAPES[id].scar === scar).map(id => el('button', { onclick: () => add(id) }, pic(id), SHAPES[id].label))); syncs.push(() => { for (const k of b.children) k.disabled = L.marks.length >= MAX_MARKS; }); return b; };
+  let shown = '';
+  syncs.push(() => {
+    const m = cur(); mine.hidden = edit.hidden = !m; full.hidden = L.marks.length < MAX_MARKS; if (!m) { shown = ''; return; }
+    const s = SHAPES[m.shape], now = L.marks.map(m => m.shape + m.place).join() + at(); sides.hidden = !!PLACES[m.place].middle; paint.hidden = !!s.scar; age.hidden = !s.scar; across.hidden = !!s.band; color.value = m.color;
+    across.firstChild.textContent = 'Move sideways'; power.firstChild.textContent = s.scar ? 'Fur lost' : 'Paint thickness'; if (now === shown) return; shown = now;
+    list.replaceChildren(...L.marks.map((m, i) => el('button', { 'aria-pressed': i === at(), onclick: () => { picked = i; sync(); face(); } }, pic(m.shape), el('span', {}, SHAPES[m.shape].label, el('small', { textContent: PLACES[m.place].label })))));
+    where.replaceChildren(...placesFor(m.shape).map(p => el('button', { textContent: PLACES[p].label, 'aria-pressed': m.place === p, onclick: () => { put({ place: p }); face(); } })));
+  });
+  return el('div', {}, mine, edit, full, el('section', {}, el('h2', { textContent: 'Add a scar' }), grid(true)), el('section', {}, el('h2', { textContent: 'Add paint' }), grid(false)));
+}
+const TABS = { Body: shape('body'), Face: shape('face'), Pose: poses(), ...Object.fromEntries(Object.entries(PANES).map(([n, r]) => [n, pane(r)])), Marks: marksPane() };
 for (const [n, box] of Object.entries(TABS)) { box.id = 'pane-' + n; box.setAttribute('role', 'tabpanel'); box.setAttribute('aria-labelledby', 'tab-' + n); box.hidden = true; $('list').append(box); $('tabs').append(el('button', { id: 'tab-' + n, role: 'tab', textContent: n, 'aria-controls': box.id, onclick: () => show(n === tab && !$('panel').hidden ? null : n) })); }
 function show(n) { // open a tab, or with null put the controls away
   const was = tab, shut = $('panel').hidden; if (n) tab = n; $('panel').hidden = !n; for (const k in TABS) { $('tab-' + k).setAttribute('aria-selected', k === n); TABS[k].hidden = k !== tab; }
   if (n && n !== was) $('list').scrollTop = 0; $('rand').lastChild.textContent = 'Randomise ' + tab.toLowerCase(); if (!model) return;
+  if (n && n !== 'Marks' && close) { close = false; if (n !== 'Face') frame('Three-quarter'); }
   if (n === 'Face' && view !== 'Face') frame('Face'); else if (view === 'Face' && n && n !== 'Face') frame('Three-quarter'); else if (shut !== !n) reroom();
 }
 $('close').onclick = () => { show(null); $('tab-' + tab).focus({ preventScroll: true }); };
@@ -133,7 +167,7 @@ addEventListener('keydown', e => { if (e.key !== 'Escape') return; const b = Obj
 {
   const note = el('div', { id: 'note', role: 'status' }), text = el('textarea', { id: 'design', 'aria-label': 'Design as text', spellcheck: false, placeholder: 'Copy puts your design here as text. To load one, paste it here.' });
   $('more').append(el('section', {}, el('h2', { textContent: 'Save or load' }), text, el('div', { className: 'pre' },
-    el('button', { id: 'copy', textContent: 'Copy', onclick: async () => { const pick = (o, d) => Object.fromEntries(Object.entries(o).filter(([k, v]) => v !== d[k]).map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(3) : v])); text.value = JSON.stringify({ v: VERSION, body: pick(B, DEFAULTS), look: pick(L, LOOK), ...(S.base === 'original' ? {} : { base: S.base }), ...(S.pose === 'stand' ? {} : { pose: S.pose, flip: S.flip }) }); try { await navigator.clipboard.writeText(text.value); note.textContent = 'Copied. Your last design is also remembered in this browser.'; } catch { text.select(); note.textContent = 'Select the text above and copy it.'; } } }),
+    el('button', { id: 'copy', textContent: 'Copy', onclick: async () => { const pick = (o, d) => Object.fromEntries(Object.entries(o).filter(([k, v]) => k === 'marks' ? v.length : v !== d[k]).map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(3) : v])); text.value = JSON.stringify({ v: VERSION, body: pick(B, DEFAULTS), look: pick(L, LOOK), ...(S.base === 'original' ? {} : { base: S.base }), ...(S.pose === 'stand' ? {} : { pose: S.pose, flip: S.flip }) }); try { await navigator.clipboard.writeText(text.value); note.textContent = 'Copied. Your last design is also remembered in this browser.'; } catch { text.select(); note.textContent = 'Select the text above and copy it.'; } } }),
     el('button', { id: 'load', textContent: 'Load', onclick: () => { const s = read(text.value); if (s) { change(s.body, s.look, true, s); refit(); note.textContent = 'Loaded.'; } else note.textContent = 'That text is not a werewolf design. Paste the whole copied text, including the braces.'; } }), el('button', { id: 'reset', textContent: 'Start over' })), note),
     el('section', {}, el('h2', { textContent: 'Hairs drawn' }), make.quality(), make.speed()), make.hdr());
 }
@@ -149,6 +183,8 @@ $('rand').onclick = () => { // bell-shaped around the sculpt, so results stay be
   else if (tab === 'Pose') change({}, {}, true, { pose: pickOne(Object.keys(POSES).filter(n => n !== 'stand' && n !== S.pose)), flip: Math.random() < .5 });
   else if (tab === 'Coat') change({}, { ...pickOne(Object.values(COATS)), pattern: pickOne(['solid', 'saddle', 'brindle', 'grizzled', 'wolf grey', 'patches']), seed: 1 + Math.floor(Math.random() * 98), scale: 1 + bell() * .5, strength: .7 + Math.random() * .3 });
   else if (tab === 'Fur') change({}, { length: 1.15 + bell() * .7, mane: 1.1 + bell() * .5, fluff: 1.05 + bell() * .5, ...Object.fromEntries(['chestTuft', 'trail', 'pits'].map(k => [k, Math.random() < .5 ? 0 : 1 + bell() * .5])), clumping: .6 + bell() * .35, lift: .3 + bell() * .25, droop: .25 + bell() * .22, curl: Math.max(0, bell() * .6) });
+  else if (tab === 'Marks') { const scar = Math.random() < .5, color = pickOne(Object.values(PAINTS)); picked = 0; // one kind at a time, and one colour, so it looks meant
+    change({}, { marks: Array.from({ length: 1 + Math.floor(Math.random() * 3) }, () => { const m = newMark(pickOne(SHAPE_IDS.filter(id => !!SHAPES[id].scar === scar))); return { ...m, color, place: pickOne(placesFor(m.shape)), side: scar ? pickOne(['left', 'right']) : pickOne(['left', 'right', 'both']), size: +(1 + bell() * .35).toFixed(2), turn: Math.round(bell() * (scar ? 60 : 12)), age: +Math.random().toFixed(2) }; }) }); }
   else { const e = pickOne(Object.keys(LIGHTS)); change({}, { env: e, ...LIGHTS[e], keyAz: Math.round(bell() * 120), envTurn: Math.round(bell() * 180) }); }
 };
 

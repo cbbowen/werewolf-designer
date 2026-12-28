@@ -1,5 +1,6 @@
 // WebGPU fur renderer. See README.md for the mesh layout and the settings.
-import { FIELD, BODY_FIELD, GROW, SHADOW, SHADOW_BODY, DEPTH, CULL, STRAND, DOWN, BODY, STAGE, METER, POST } from './shaders.js';
+import { FIELD, BODY_FIELD, GROW, SHADOW, SHADOW_BODY, DEPTH, CULL, STRAND, down, body, STAGE, METER, POST } from './shaders.js';
+import { MAX_MARKS, FIELD_SIZE, SHAPE_IDS, bakeShape } from './marks.js';
 import { scatterTable, toHalf, TABLE } from './marschner.js';
 
 const UNDER_SEGS = 3, GUARD_SEGS = 6, BATCH = 32, SAMPLES = 4, FINE = 5; // FINE: hairs in each strand, as in shaders.js
@@ -68,27 +69,29 @@ export class FurRenderer {
     this.nStrands = Math.floor(this.maxStrands / 64) * 64; this.nUnder = Math.floor(this.nStrands * .18 / 32) * 32;
     this.ctx = this.canvas.getContext('webgpu'); this.format = navigator.gpu.getPreferredCanvasFormat();
     this.ctx.configure({ device: d, format: this.format, alphaMode: 'opaque' });
-    this.ubo = d.createBuffer({ size: 1024, usage: 72 }); this.u = new Float32Array(256);
+    this.ubo = d.createBuffer({ size: 1280, usage: 72 }); this.u = new Float32Array(320);
     this.postUbo = d.createBuffer({ size: 32, usage: 72 }); this.bBins = d.createBuffer({ size: 256, usage: 128 }); this.bExposure = d.createBuffer({ size: 16, usage: 128 | 8 | 4 }); this.snap = true;
     const table = d.createTexture({ size: [TABLE.width, TABLE.height], format: 'rgba16float', usage: 6 });
     d.queue.writeTexture({ texture: table }, toHalf(scatterTable()), { bytesPerRow: TABLE.width * 8 }, [TABLE.width, TABLE.height]);
     const tony = d.createTexture({ size: [48, 48, 48], dimension: '3d', format: 'rgb9e5ufloat', usage: 6 }), got = await fetch('tony.bin'); if (!got.ok) throw new FurError('load', `tony.bin: ${got.status}`);
     d.queue.writeTexture({ texture: tony }, await got.arrayBuffer(), { bytesPerRow: 192, rowsPerImage: 48 }, [48, 48, 48]); this.vTony = tony.createView();
     this.scatter = { 10: table.createView(), 11: d.createSampler({ magFilter: 'linear', minFilter: 'linear' }) };
-    this.keyMap = this.#depth(2048); this.rimMap = this.#depth(1024);
+    this.shapes = d.createTexture({ size: [FIELD_SIZE, FIELD_SIZE, SHAPE_IDS.length], format: 'r8unorm', usage: 6 }); this.baked = new Set(); this.marks = []; this.sentMarks = [];
+    this.markSmp = d.createSampler({ magFilter: 'linear', minFilter: 'linear' }); this.keyMap = this.#depth(2048); this.rimMap = this.#depth(1024);
     const U = BATCH, idx = segs => { const v = (segs + 1) * 2, a = []; for (let s = 0; s < U; s++) for (let k = 0; k < segs; k++) { const b = s * v + k * 2; a.push(b, b + 1, b + 2, b + 2, b + 1, b + 3); } return a; };
     this.ib = [UNDER_SEGS, GUARD_SEGS, 2, 3].map(n => { const a = new Uint16Array(idx(n)); const b = this.#buf(a, 16); b.n = a.length; return b; });
     const mod = code => d.createShaderModule({ code });
-    const strand = mod(STRAND), shadow = mod(SHADOW), sbody = mod(SHADOW_BODY), down = mod(DOWN), body = mod(BODY), stage = mod(STAGE), post = mod(POST), HDR = 'rgba16float';
+    const strand = mod(STRAND), shadow = mod(SHADOW), sbody = mod(SHADOW_BODY), stage = mod(STAGE), post = mod(POST), HDR = 'rgba16float';
     const main = (module, constants, over = {}) => d.createRenderPipelineAsync({ layout: 'auto', vertex: { module, constants }, fragment: { module, targets: [{ format: HDR }] },
       primitive: { topology: 'triangle-list', ...over.primitive }, depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less-equal' }, multisample: { count: SAMPLES } });
     const shad = (module, constants) => d.createRenderPipelineAsync({ layout: 'auto', vertex: { module, constants }, primitive: { topology: 'triangle-list' }, depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' } });
     const full = (entryPoint, format, blend) => d.createRenderPipelineAsync({ layout: 'auto', vertex: { module: post, entryPoint: 'vs' }, fragment: { module: post, entryPoint, targets: [{ format, blend }] } });
     const avg = { operation: 'add', srcFactor: 'constant', dstFactor: 'one-minus-constant' };
     [this.pDown, this.pUnder, this.pGuard, this.pBody, this.pStage, this.sUnder, this.sGuard, this.sBody, this.pAcc, this.pShow] = await Promise.all([
-      main(down, {}), main(strand, { SEGS: UNDER_SEGS }), main(strand, { SEGS: GUARD_SEGS, FIRST: this.nUnder }), main(body, {}), main(stage, {}),
+      main(mod(down(false)), {}), main(strand, { SEGS: UNDER_SEGS }), main(strand, { SEGS: GUARD_SEGS, FIRST: this.nUnder }), main(mod(body(false)), {}), main(stage, {}),
       Promise.all([0, 1].map(RIM => shad(shadow, { SEGS: 2, RIM }))), Promise.all([0, 1].map(RIM => shad(shadow, { SEGS: 3, RIM }))), Promise.all([0, 1].map(RIM => shad(sbody, { RIM }))),
       full('copy', HDR, { color: avg, alpha: avg }), full('show', this.format)]);
+    this.withMarks = () => Promise.all([main(mod(down(true)), {}), main(mod(body(true)), {})]); // made when the first mark is added, so a design without any draws as fast as before
     this.showIn = format => full('show', format);
     const cull = mod(CULL), look = entryPoint => d.createComputePipelineAsync({ layout: 'auto', compute: { module: cull, entryPoint, constants: { GUARD_START: this.nUnder } } });
     [this.cSift, this.cTally] = await Promise.all([look('sift'), look('tally')]);
@@ -119,22 +122,24 @@ export class FurRenderer {
     this.bSeed = this.#buf(s.strands); this.bCSeed = this.#buf(s.clumps);
     this.nGuard = s.n - s.nUnder; this.nClump = s.clumps.length / 6;
     const skin = m.groups.find(g => g.name === 'skin') ?? { start: 0, count: m.index.length }; this.bSkin = this.#buf(Uint32Array.from(new Set(m.index.subarray(skin.start, skin.start + skin.count)))); this.nSkin = this.bSkin.size / 4;
-    this.bClump = d.createBuffer({ size: this.nClump * 48, usage: 128 }); this.bStrand = d.createBuffer({ size: s.n * 64, usage: 128 | 4 }); this.bCoat = d.createBuffer({ size: n * 16, usage: 128 }); this.nVertex = n;
-    this.meshBuffers = [this.bPos, this.bNrm, this.bGrm, this.bFix, this.bIdx, this.bSeed, this.bCSeed, this.bClump, this.bStrand, this.bCoat, this.bSkin];
+    this.bClump = d.createBuffer({ size: this.nClump * 48, usage: 128 }); this.bStrand = d.createBuffer({ size: s.n * 64, usage: 128 | 4 }); this.bCoat = d.createBuffer({ size: n * 16, usage: 128 }); this.nVertex = n; this.bMarks = d.createBuffer({ size: n * 4 * MAX_MARKS, usage: 128 | 8 }); this.sentMarks = [];
+    this.meshBuffers = [this.bPos, this.bNrm, this.bGrm, this.bFix, this.bIdx, this.bSeed, this.bCSeed, this.bClump, this.bStrand, this.bCoat, this.bSkin, this.bMarks];
     const grow = (entryPoint, constants) => d.createComputePipelineAsync({ layout: 'auto', compute: { module: this.growModule, entryPoint, constants } });
     [this.cSkin, this.cClump, this.cStrand] = await Promise.all([grow('skinPass'), grow('clumpPass'), grow('strandPass', { GUARD_START: s.nUnder })]);
     const bg = (p, list) => d.createBindGroup({ layout: p.getBindGroupLayout(0), entries: Object.entries(list).map(([b, r]) => ({ binding: +b, resource: r instanceof GPUBuffer ? { buffer: r } : r })) });
-    const mesh = { 0: this.ubo, 1: this.bPos, 2: this.bNrm, 3: this.bGrm, 4: this.bFix }, light = { 8: this.keyMap, 9: this.rimMap }, st = { 0: this.ubo, 1: this.bStrand }, seen = { 2: this.bSeen }, lie = { 8: this.vField, 9: this.scatter[11] };
+    const mesh = { 0: this.ubo, 1: this.bPos, 2: this.bNrm, 3: this.bGrm, 4: this.bFix }, light = { 8: this.keyMap, 9: this.rimMap }, st = { 0: this.ubo, 1: this.bStrand }, seen = { 2: this.bSeen }, lie = { 8: this.vField, 9: this.scatter[11] }, marks = { 12: this.bMarks, 13: this.shapes.createView({ dimension: '2d-array' }), 14: this.markSmp };
     this.bindMesh = () => { this.g.sift = bg(this.cSift, { ...st, 2: this.bSeen, 3: this.bArgs, 4: this.vBody }); };
     this.g = {
       splat: bg(this.cSplat, { 0: this.bBox, 1: this.bPos, 3: this.bSkin, 4: this.bCells[0] }), spread: this.cSpread.map((p, i) => bg(p, { 0: this.bBox, 1: this.bPos, 4: this.bCells[i & 1], 5: this.bCells[1 - (i & 1)] })),
       settle: bg(this.cSettleField, { 0: this.bBox, 1: this.bPos, 2: this.bNrm, 4: this.bCells[1], 6: this.vField }),
-      clump: bg(this.cClump, { ...mesh, 5: this.bCSeed, 6: this.bClump, ...lie }), strand: bg(this.cStrand, { ...mesh, 5: this.bSeed, 6: this.bClump, 7: this.bStrand, ...lie }),
+      clump: bg(this.cClump, { ...mesh, 5: this.bCSeed, 6: this.bClump, ...lie }), strand: bg(this.cStrand, { ...mesh, 5: this.bSeed, 6: this.bClump, 7: this.bStrand, ...lie, ...marks }),
       under: bg(this.pUnder, { ...st, ...seen, ...light, ...this.scatter }), guard: bg(this.pGuard, { ...st, ...seen, ...light, ...this.scatter }), stage: bg(this.pStage, { 0: this.ubo, ...light }),
       tally: bg(this.cTally, { 2: this.bSeen, 3: this.bArgs }), depth: bg(this.pDepth, { 0: this.ubo, 1: this.bPos }), skin: bg(this.cSkin, { 0: this.ubo, 1: this.bPos, 2: this.bNrm, 4: this.bFix, 7: this.bCoat }), down: bg(this.pDown, { ...mesh, 5: this.bCoat, ...light, ...this.scatter }),
       body: bg(this.pBody, { 0: this.ubo, 1: this.bPos, 2: this.bNrm, 4: this.bFix, ...light }),
       sUnder: this.sUnder.map(p => bg(p, st)), sGuard: this.sGuard.map(p => bg(p, st)), sBody: this.sBody.map(p => bg(p, { 0: this.ubo, 1: this.bPos })),
     };
+    this.bindMarks = () => { this.g.downMarked = bg(this.pDownMarked, { ...mesh, 5: this.bCoat, ...light, ...this.scatter, ...marks }); this.g.bodyMarked = bg(this.pBodyMarked, { 0: this.ubo, 1: this.bPos, 2: this.bNrm, 4: this.bFix, ...light, ...marks }); };
+    if (this.pDownMarked) this.bindMarks(); if (this.marks.length) this.#sendMarks();
     if (this.vBody) this.bindMesh();
     this.#bounds(m.position); this.invalidate();
   }
@@ -194,6 +199,18 @@ export class FurRenderer {
     return { strands, clumps, n, nUnder };
   }
 
+  // Scars and paint, as MarkMaps.draw in marks.js gives them. Resolves once the shaders they need are ready.
+  async setMarks(list) {
+    this.marks = list.slice(0, MAX_MARKS); if (this.mesh) this.#sendMarks(); this.invalidate(); if (!list.length || this.pDownMarked) return;
+    this.making ??= this.withMarks(); const [d, b] = await this.making; if (this.pDownMarked) return; this.pDownMarked = d; this.pBodyMarked = b; if (this.mesh) this.bindMarks(); this.invalidate();
+  }
+  #sendMarks() {
+    const q = this.device.queue, n = this.nVertex * 4;
+    this.marks.forEach((m, i) => {
+      if (!this.baked.has(m.layer)) { this.baked.add(m.layer); q.writeTexture({ texture: this.shapes, origin: [0, 0, m.layer] }, bakeShape(SHAPE_IDS[m.layer]), { bytesPerRow: FIELD_SIZE }, [FIELD_SIZE, FIELD_SIZE]); }
+      if (this.sentMarks[i] !== m.key) { this.sentMarks[i] = m.key; q.writeBuffer(this.bMarks, i * n, m.map); }
+    });
+  }
   set(patch) { Object.assign(this.settings, patch); this.invalidate(); }
   invalidate() { this.dirty = true; this.accum = 0; }
   moved() { this.accum = 0; }
@@ -218,7 +235,8 @@ export class FurRenderer {
     v(s.warmth, 0, 0, 0); v(s.tilt * Math.PI / 180, s.second, (e1 + e2) / 2 - 1.55, (e1 - e2) / 2);
     const share = Math.min(1, s.density) * quality; const away = Math.hypot(...sub(c.eye, c.at));
     this.layers = share > .01 ? Math.max(1, Math.round((1 + 5 * quality) * Math.min(1, Math.max(.5, 2.4 / away * h / 900)))) : 0;
-    v(P[0], P[5], this.nUnder * share, this.nGuard * share); v(this.layers, share / Math.max(quality, .01), s.drape, 0); v(...this.box);
+    v(P[0], P[5], this.nUnder * share, this.nGuard * share); v(this.layers, share / Math.max(quality, .01), s.drape, this.marks.length); v(...this.box);
+    for (const m of this.marks) { v(m.layer, m.size, +m.band + 2 * m.scar, m.age); v(m.cos, m.sin, ...m.shift); x(lin(m.color), 1, m.strength); }
     this.device.queue.writeBuffer(this.ubo, 0, u);
     // exposure settles within half a second, and in time for the last frame of a view that rests
     const dt = Math.max(0, time - (this.lastTime ?? time)); this.lastTime = time; const curve = CURVES[s.curve] ?? CURVES.tony; if (this.snap || this.lastCurve !== curve) this.device.queue.writeBuffer(this.bExposure, 0, new Float32Array(4)); this.snap = false; this.lastCurve = curve;
@@ -274,11 +292,11 @@ export class FurRenderer {
     }
     const p = e.beginRenderPass({ colorAttachments: [{ view: this.vMs, resolveTarget: this.vOne, loadOp: 'clear', storeOp: 'discard', clearValue: [0, 0, 0, 0] }],
       depthStencilAttachment: { view: this.vZ, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' }, timestampWrites: busy ? { querySet: this.qs, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } : undefined });
-    p.setPipeline(this.pBody); p.setBindGroup(0, this.g.body); p.setIndexBuffer(this.bIdx, 'uint32');
+    const marked = this.marks.length && this.pDownMarked; p.setPipeline(marked ? this.pBodyMarked : this.pBody); p.setBindGroup(0, marked ? this.g.bodyMarked : this.g.body); p.setIndexBuffer(this.bIdx, 'uint32');
     for (const g of this.mesh.groups) if (g.count) p.drawIndexed(g.count, 1, g.start, 0, MATERIALS[g.name] ?? 0);
     p.setPipeline(this.pGuard); p.setBindGroup(0, this.g.guard); p.setIndexBuffer(this.ib[1], 'uint16'); p.drawIndexedIndirect(this.bArgs, 40);
     p.setPipeline(this.pUnder); p.setBindGroup(0, this.g.under); p.setIndexBuffer(this.ib[0], 'uint16'); p.drawIndexedIndirect(this.bArgs, 8);
-    if (this.layers) { p.setPipeline(this.pDown); p.setBindGroup(0, this.g.down); p.setIndexBuffer(this.bIdx, 'uint32'); p.drawIndexed(skin.count, this.layers, skin.start); }
+    if (this.layers) { p.setPipeline(marked ? this.pDownMarked : this.pDown); p.setBindGroup(0, marked ? this.g.downMarked : this.g.down); p.setIndexBuffer(this.bIdx, 'uint32'); p.drawIndexed(skin.count, this.layers, skin.start); }
     p.setPipeline(this.pStage); p.setBindGroup(0, this.g.stage); p.draw(3); p.end();
     const a = e.beginRenderPass({ colorAttachments: [{ view: this.vAcc, loadOp: this.accum ? 'load' : 'clear', storeOp: 'store' }] }), k = 1 / (this.accum + 1);
     a.setPipeline(this.pAcc); a.setBindGroup(0, this.gAcc); a.setBlendConstant([k, k, k, k]); a.draw(3); a.end();

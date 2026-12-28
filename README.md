@@ -14,9 +14,10 @@ You need a browser with WebGPU, such as a current version of Chrome or Edge.
 - `bodybuilder.bin`, `strut.bin`: other base models (see below)
 - `pose.js`: the poses, and the code that fits a pose to any build. To add one, add an entry to `POSES` and put its name in a group in `POSE_GROUPS`
 - `fur.js`, `shaders.js`: the WebGPU fur renderer
+- `marks.js`: scars and painted markings: the shapes, the places, and the map that wraps a shape onto the skin
 - `marschner.js`: how one hair scatters light, tabulated once at start for the shader
 
-A design is saved in the browser as `{ body: {...}, look: {...}, base, pose, flip }`, holding only values that differ from the defaults.
+A design is saved in the browser as `{ body: {...}, look: {...}, base, pose, flip }`, holding only values that differ from the defaults. Scars and paint are the list `look.marks`.
 
 ## Base models
 
@@ -67,6 +68,17 @@ The distance to the body comes from a coarse grid (`BODY_FIELD`, cells of about 
 
 Under Fur, Tufts: a chest line that runs from the ruff to a tuft at the foot of the chest, a treasure trail (a narrow triangle with inward-curving sides whose point climbs with the slider), armpit tufts and the crotch fluff. ×0 turns off all but the crotch fluff. `_bakeTufts` in `werewolf-model.js` marks where the first three grow on the sculpted model, and other base models share its vertices. `setTufts` sets their fur length and writes how far each spot belongs to a tuft into `position.w`, which `pattern` in `shaders.js` uses to give them the crotch's coat colour in every pattern.
 
+## Scars and painted markings
+
+The Marks tab puts up to eight ready-made shapes on chosen places. `SHAPES` in `marks.js` lists them, each as a few strokes, and `PLACES` lists the spots. To add one, add an entry there. New shapes also need a usual place in `START`.
+
+`MarkMaps` flattens the skin around a place by walking outward over the mesh, so a shape bends with the body and stays put in every pose and base model. The shaders look up how far each hair or skin pixel is from the edge of the shape in a small picture made from the strokes. Bands (`band`) run around a limb instead.
+
+- Paint colours the hairs. Each part of a hair takes the colour of the spot it lies over, so the shape stays sharp in long fur
+- Scars remove hair, cut short any that would lie across them, and show a ridge of scar tissue, red when fresh and pale when old
+
+The undercoat and skin have a second version of their shaders for this (`down(true)`, `body(true)`), made when the first mark is added. A design without marks draws as before.
+
 ## Running it locally
 
 There is no build step. Serve this folder over http and open it:
@@ -79,7 +91,7 @@ then go to http://localhost:8123/.
 
 ## Tests
 
-`node tests/test2.mjs` checks the mesh over the slider ranges, and `node tests/poses.mjs` checks every pose on random builds. Both need only Node, and take a number of builds and a base model file, such as `node tests/poses.mjs 12 bodybuilder.bin`. The others need [Playwright](https://playwright.dev/) and the server above. They open `http://localhost:8123/`, or the address in `BASE_URL`.
+`node tests/test2.mjs` checks the mesh over the slider ranges, `node tests/poses.mjs` checks every pose on random builds, and `node tests/marks.mjs` checks where scars and paint land, on every place and side. All need only Node. The first two take a number of builds and a base model file, such as `node tests/poses.mjs 12 bodybuilder.bin`. The others need [Playwright](https://playwright.dev/) and the server above. They open `http://localhost:8123/`, or the address in `BASE_URL`.
 
 - `tests/ui2.mjs`: every control, undo, saving and loading
 - `tests/nogpu2.mjs`: the messages shown without WebGPU
