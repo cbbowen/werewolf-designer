@@ -2,7 +2,7 @@ import { WerewolfModel, PARAMS, DEFAULTS, POSES, POSE_GROUPS, VERSION, upgrade }
 import { FurRenderer, DEFAULTS as FUR, ENVIRONMENTS } from './fur.js';
 import { BASES, COATS, LIGHTS, PRESETS, PANES } from './choices.js';
 import { MarkMaps, SHAPES, SHAPE_IDS, PLACES, PAINTS, RANGES, MAX_MARKS, placesFor, newMark, cleanMarks, icon } from './marks.js';
-const LOOK = { ...FUR, fluff: 1, chestTuft: 0, trail: 0, pits: 0, marks: [] }; // the tufts are the model's own fur settings, the rest belong to the renderer
+const LOOK = { ...FUR, fluff: 1, chestTuft: 0, trail: 0, pits: 0, earTuft: 1, marks: [] }; // the tufts are the model's own fur settings, the rest belong to the renderer
 const $ = id => document.getElementById(id), KEY = 'werewolf-designer-1', canvas = $('view');
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); for (const k in props) if (k.includes('-') || k === 'role') e.setAttribute(k, props[k]); e.append(...kids); return e; };
 
@@ -24,7 +24,7 @@ function read(o) { // accepts a saved design, or the older text that held only b
 const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(snap())); } catch {} $('undo').disabled = !past.length; $('redo').disabled = !future.length; };
 const commit = () => { const now = snap(); if (same(now, kept)) return; past.push(kept); if (past.length > 100) past.shift(); future.length = 0; kept = now; keep(); };
 // fur keeps its proportion to the body; bare skin draws almost no hair and a lighter skin so the form reads
-const dress = () => { const { fluff, chestTuft, trail, pits, marks, ...look } = L; model?.setTufts({ fluff, chest: chestTuft, trail, pits }); fur?.set({ ...look, length: L.length * (model?.scale ?? 1), ...(bare ? { density: 0, length: .02, under: '#c9bdb2', base: '#c9bdb2' } : {}) }); paint(marks); };
+const dress = () => { const { fluff, chestTuft, trail, pits, earTuft, marks, ...look } = L; model?.setTufts({ fluff, chest: chestTuft, trail, pits, ears: earTuft }); fur?.set({ ...look, length: L.length * (model?.scale ?? 1), ...(bare ? { density: 0, length: .02, under: '#c9bdb2', base: '#c9bdb2' } : {}) }); paint(marks); };
 let maps, painted; function paint(marks) { if (!fur || !model || marks === painted) return; painted = marks; maps ??= new MarkMaps(model); fur.setMarks(maps.draw(marks)).then(() => { still = 0; }, fail); }
 const push = () => { still = 0; sync(); dress(); };
 const change = (body, look, done = true, pose) => { Object.assign(B, body); Object.assign(L, look); const moved = pose && (pose.pose !== S.pose || pose.flip !== S.flip), other = pose?.base && pose.base !== S.base; if (moved || other) S = { base: pose.base ?? S.base, pose: pose.pose, flip: !!pose.flip }; push(); if (moved) strike(); if (other) rebase(); if (done) commit(); };
@@ -182,7 +182,7 @@ $('rand').onclick = () => { // bell-shaped around the sculpt, so results stay be
   if (tab === 'Body' || tab === 'Face') { const s = {}; for (const p of PARAMS) s[p.id] = p.min === 0 ? Math.max(0, Math.min(1, p.def + bell() * .5)) : bell() * .95; s.belly = Math.random() < .3 ? Math.random() * .7 : -Math.random(); change(s, {}); refit(); }
   else if (tab === 'Pose') change({}, {}, true, { pose: pickOne(Object.keys(POSES).filter(n => n !== 'stand' && n !== S.pose)), flip: Math.random() < .5 });
   else if (tab === 'Coat') change({}, { ...pickOne(Object.values(COATS)), pattern: pickOne(['solid', 'saddle', 'brindle', 'grizzled', 'wolf grey', 'patches']), seed: 1 + Math.floor(Math.random() * 98), scale: 1 + bell() * .5, strength: .7 + Math.random() * .3 });
-  else if (tab === 'Fur') change({}, { length: 1.15 + bell() * .7, mane: 1.1 + bell() * .5, fluff: 1.05 + bell() * .5, ...Object.fromEntries(['chestTuft', 'trail', 'pits'].map(k => [k, Math.random() < .5 ? 0 : 1 + bell() * .5])), clumping: .6 + bell() * .35, lift: .3 + bell() * .25, droop: .25 + bell() * .22, curl: Math.max(0, bell() * .6) });
+  else if (tab === 'Fur') change({}, { length: 1.15 + bell() * .7, mane: 1.1 + bell() * .5, fluff: 1.05 + bell() * .5, earTuft: 1 + bell() * .5, ...Object.fromEntries(['chestTuft', 'trail', 'pits'].map(k => [k, Math.random() < .5 ? 0 : 1 + bell() * .5])), clumping: .6 + bell() * .35, lift: .3 + bell() * .25, droop: .25 + bell() * .22, curl: Math.max(0, bell() * .6) });
   else if (tab === 'Marks') { const scar = Math.random() < .5, color = pickOne(Object.values(PAINTS)); picked = 0; // one kind at a time, and one colour, so it looks meant
     change({}, { marks: Array.from({ length: 1 + Math.floor(Math.random() * 3) }, () => { const m = newMark(pickOne(SHAPE_IDS.filter(id => !!SHAPES[id].scar === scar))); return { ...m, color, place: pickOne(placesFor(m.shape)), side: scar ? pickOne(['left', 'right']) : pickOne(['left', 'right', 'both']), size: +(1 + bell() * .35).toFixed(2), turn: Math.round(bell() * (scar ? 60 : 12)), age: +Math.random().toFixed(2) }; }) }); }
   else { const e = pickOne(Object.keys(LIGHTS)); change({}, { env: e, ...LIGHTS[e], keyAz: Math.round(bell() * 120), envTurn: Math.round(bell() * 180) }); }

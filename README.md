@@ -68,6 +68,12 @@ The distance to the body comes from a coarse grid (`BODY_FIELD`, cells of about 
 
 Under Fur, Tufts: a chest line that runs from the ruff to a tuft at the foot of the chest, a treasure trail (a narrow triangle with inward-curving sides whose point climbs with the slider), armpit tufts and the crotch fluff. ×0 turns off all but the crotch fluff. `_bakeTufts` in `werewolf-model.js` marks where the first three grow on the sculpted model, and other base models share its vertices. `setTufts` sets their fur length and writes how far each spot belongs to a tuft into `position.w`, which `pattern` in `shaders.js` uses to give them the crotch's coat colour in every pattern.
 
+## Ears
+
+The back and rim of the ear have fur under a centimetre long. The inside has a pale tuft, rooted along both edges and at the foot of the opening and combed inward across it. `_bakeEars` in `werewolf-model.js` sets both on the sculpted model, and Ear tufts, under Fur, sets how long the inner hair is. The tuft writes a value below 0 into `position.w`. `pattern` reads it to use the pale colour, and `bend` to make the hair stand up more.
+
+An ear is thin enough for light to cross it. `earGlow` in `shaders.js` lights the side away from a lamp with what gets through: soft and reddish, since blood absorbs the other colours, and stronger toward the tip, where the ear is thinner. Something solid behind the ear still blocks it. Light through ears, under Fur, sets the strength.
+
 ## Scars and painted markings
 
 The Marks tab puts up to eight ready-made shapes on chosen places. `SHAPES` in `marks.js` lists them, each as a few strokes, and `PLACES` lists the spots. To add one, add an entry there. New shapes also need a usual place in `START`.

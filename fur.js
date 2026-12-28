@@ -12,7 +12,7 @@ const CURVES = { tony: { id: 1, goal: 1.6, lift: 1.35 }, neutral: { id: 0, goal:
 const HDR_TOP = 2; // brightest highlight on an HDR screen, in units of normal white
 export const DEFAULTS = {
   length: 1.15, density: .8, thickness: 1, undercoat: .5, mane: 1, clumping: .62, lift: .26, curl: .08, droop: .22, drape: 1, wind: 0,
-  roughness: .36, sheen: 1, second: 1, warmth: .75, tilt: 6, glints: .6, glow: 1,
+  roughness: .36, sheen: 1, second: 1, warmth: .75, tilt: 6, glints: .6, glow: 1, earGlow: 1,
   pattern: 'wolf grey', strength: 1, scale: 1, softness: .4, seed: 3, pale: .85, variation: .5,
   base: '#77716d', mark: '#1d1a1b', paleColor: '#cbc3b7', under: '#57504c', eye: '#d98f1f',
   keyAz: 38, keyEl: 42, keyPower: 2.5, keyColor: '#fff5e8', keySoft: .4,
@@ -165,7 +165,7 @@ export class FurRenderer {
       const u = [Q[b] - Q[a], Q[b + 1] - Q[a + 1], Q[b + 2] - Q[a + 2]], v = [Q[c] - Q[a], Q[c + 1] - Q[a + 1], Q[c + 2] - Q[a + 2]];
       const bare = (m.regionsC[a + 3] + m.regionsC[b + 3] + m.regionsC[c + 3]) / 765, len = (G[a + 3] + G[b + 3] + G[c + 3]) / 3;
       const area = Math.hypot(...cross(u, v)) / 2 * (bare > .98 || len < .001 ? 0 : 1);
-      A += area; W += area * Math.min(5, Math.max(.75, .075 / Math.max(len, .004))); cumA[t] = A; cumW[t] = W; // short fur needs more, finer hairs
+      A += area; W += area * Math.min(5, Math.max(.75, .075 / Math.max(len, .004)) * (1 - 1.2 * Math.min(0, m.position[a + 3], m.position[b + 3], m.position[c + 3]))); cumA[t] = A; cumW[t] = W; // short fur needs more, finer hairs, and the tuft in an ear is thick
     }
     const put = (cum, total, count, shuffle) => { // even spacing along the area, then a random order so any prefix covers the whole body
       const out = new Uint32Array(count * 6), order = Uint32Array.from({ length: count }, (_, i) => i);
@@ -232,7 +232,7 @@ export class FurRenderer {
     v(2 * R, 2 * R, 2.6 * Math.max(.6, .8 / Math.max(.25, quality)), 0);
     // hairs up to 15% out of round; the paper's section 5.2.3 turns that into a refraction index
     const a2 = (1 - .15 * s.glints) ** 2, e1 = 2 * .55 * a2 - 1.55 + 2, e2 = 2 * .55 / a2 - 1.55 + 2;
-    v(s.warmth, 0, 0, 0); v(s.tilt * Math.PI / 180, s.second, (e1 + e2) / 2 - 1.55, (e1 - e2) / 2);
+    v(s.warmth, s.earGlow, 0, 0); v(s.tilt * Math.PI / 180, s.second, (e1 + e2) / 2 - 1.55, (e1 - e2) / 2);
     const share = Math.min(1, s.density) * quality; const away = Math.hypot(...sub(c.eye, c.at));
     this.layers = share > .01 ? Math.max(1, Math.round((1 + 5 * quality) * Math.min(1, Math.max(.5, 2.4 / away * h / 900)))) : 0;
     v(P[0], P[5], this.nUnder * share, this.nGuard * share); v(this.layers, share / Math.max(quality, .01), s.drape, this.marks.length); v(...this.box);
