@@ -1,4 +1,5 @@
 import { TABLE } from './marschner.js';
+import { MAX_MARKS, EDGE } from './marks.js';
 // WGSL for the fur renderer. Everything shares the Globals block below.
 
 export const COMMON = /* wgsl */`
@@ -19,9 +20,11 @@ struct Globals {
   tint: vec4f,       // pull of the second highlight toward pigment colour, -, -, -
   gloss: vec4f,      // scale tilt (radians), second highlight, index shift and swing of oval hairs
   view: vec4f,       // lens x, lens y, undercoat strands to draw, guard strands to draw
-  soft: vec4f,       // undercoat layers, density, how closely long hair follows the body, -
+  soft: vec4f,       // undercoat layers, density, how closely long hair follows the body, number of scars and paint marks
   box: vec4f,        // corner of the body field, size of its cells (m)
+  marks: array<Mark, ${MAX_MARKS}>,
 };
+struct Mark { a: vec4f, b: vec4f, c: vec4f }; // shape, half size (m), 1 band + 2 scar, age | cos, sin, shift | colour, strength
 
 fn hash11(n: u32) -> f32 { var x = n * 747796405u + 2891336453u; x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u; return f32((x >> 22u) ^ x) / 4294967295.0; }
 fn hash31(p: vec3f) -> f32 { var q = fract(p * vec3f(.1031, .1030, .0973)); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -131,6 +134,33 @@ fn pattern(rest: vec3f, n: vec3f, a: vec4f, b: vec4f, c: vec4f, d: vec4f, tuft: 
 }
 `;
 
+// Scars and paint. marks.js flattens the skin around each mark: markUv holds, for every vertex, where it lies on that flat skin.
+// shapeMap holds the distance to the edge of each shape.
+const MARKS = /* wgsl */`
+@group(0) @binding(12) var<storage, read> markUv: array<u32>;
+@group(0) @binding(13) var shapeMap: texture_2d_array<f32>;
+@group(0) @binding(14) var shapeSmp: sampler;
+const AWAY = 1e3; // vertices the mark does not reach. So far off that a triangle half outside never crosses the shape
+fn markPlace(k: u32, v: u32) -> vec2f { let e = markUv[k * arrayLength(&markUv) / ${MAX_MARKS}u + v]; return select(unpack2x16snorm(e), vec2f(AWAY), e == 0x80008000u); }
+fn isScar(k: u32) -> bool { return g.marks[k].a.z > 1.5; }
+fn isBand(k: u32) -> bool { return g.marks[k].a.z % 2. > .5; }
+// Distance to the edge of mark k in metres, negative inside.
+fn markEdge(k: u32, at: vec2f) -> f32 {
+  let m = g.marks[k]; if (abs(at.x) > 2.) { return 1.; } var q: vec2f; var y: f32;
+  if (isBand(k)) { let w = 1. - abs(1. - abs(at.x) % 2.); y = (at.y - m.b.w - m.b.z * cos(3.14159 * w)) / m.a.y; q = vec2f(w, y / ${(EDGE * 2).toFixed(2)} + .5); }
+  else { let d = at - m.b.zw; let p = vec2f(d.x * m.b.x + d.y * m.b.y, d.y * m.b.x - d.x * m.b.y) / m.a.y; y = max(abs(p.x), abs(p.y)); q = p / ${(EDGE * 2).toFixed(2)} + .5; }
+  if (abs(y) > ${EDGE.toFixed(2)}) { return .5 * m.a.y; }
+  return (.5 - textureSampleLevel(shapeMap, shapeSmp, q, i32(m.a.x), 0.).r) * m.a.y;
+}
+fn jag(p: vec3f) -> f32 { return (noise(p * 150.) - .5) * .0045 + (noise(p * 420.) - .5) * .002; } // no edge on fur or skin is a clean line
+fn covered(edge: f32, soft: f32) -> f32 { return smoothstep(soft, -soft, edge); }
+`;
+// What the undercoat and the skin add when there are marks: both read the marks for each pixel.
+const MARK_PASS = Array.from({ length: MAX_MARKS / 2 }, (_, i) => `@location(${9 + i}) m${i}: vec4f, `).join('');
+const MARK_FILL = `if (g.soft.w > .5) { ${Array.from({ length: MAX_MARKS / 2 }, (_, i) => `o.m${i} = vec4f(markOr(${i * 2}u, v), markOr(${i * 2 + 1}u, v));`).join(' ')} }`;
+const MARK_OR = 'fn markOr(k: u32, v: u32) -> vec2f { if (f32(k) >= g.soft.w) { return vec2f(AWAY); } return markPlace(k, v); }\n';
+const MARK_LIST = `var spots = array<vec2f, ${MAX_MARKS}>(${Array.from({ length: MAX_MARKS / 2 }, (_, i) => `i.m${i}.xy, i.m${i}.zw`).join(', ')});`;
+
 const MESH_IN = /* wgsl */`
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var<storage, read> pos: array<vec4f>;
@@ -187,7 +217,7 @@ fn inside(c: vec3i) -> bool { return all(c >= vec3i(0)) && all(c < DIM); }
 `;
 
 // Grows strands from the current mesh. Entry "clumps" runs first, then "strands".
-export const GROW = COMMON + MESH_IN + PATTERN + /* wgsl */`
+export const GROW = COMMON + MESH_IN + PATTERN + MARKS + /* wgsl */`
 struct Seed { i0: u32, i1: u32, i2: u32, bary: u32, ca: u32, cb: u32 };
 struct Clump { p: vec3f, len: f32, m: vec3f, r: f32, t: vec3f, pad: f32 };
 @group(0) @binding(5) var<storage, read> seeds: array<Seed>;
@@ -262,6 +292,11 @@ fn bend(r: Root, len: f32, r1: f32, r2: f32, spread: f32) -> Curve {
   outClumps[id.x] = Clump(r.p, len, r.p + c.m, h2, r.p + c.t, 0.);
 }
 
+// Turns a step along the skin (metres, in the pose) into a step on a mark's flat skin, by way of the triangle the hair grows on.
+struct Tri { e1: vec3f, e2: vec3f, g: vec3f };
+fn tri(s: Seed) -> Tri { let p = pos[s.i0].xyz; let a = pos[s.i1].xyz - p; let b = pos[s.i2].xyz - p; let x = dot(a, a); let y = dot(a, b); let z = dot(b, b); return Tri(a, b, vec3f(z, y, x) / max(x * z - y * y, 1e-14)); }
+fn stepOn(t: Tri, d: vec3f, u0: vec2f, u1: vec2f, u2: vec2f) -> vec2f { let a = dot(d, t.e1); let b = dot(d, t.e2); return (u1 - u0) * (t.g.x * a - t.g.y * b) + (u2 - u0) * (t.g.z * b - t.g.y * a); }
+
 @compute @workgroup_size(64) fn strandPass(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) nw: vec3u) {
   let id = gid.x + gid.y * nw.x * 64u;
   if (id >= arrayLength(&seeds)) { return; }
@@ -271,6 +306,19 @@ fn bend(r: Root, len: f32, r1: f32, r2: f32, spread: f32) -> Curve {
   var len = r.len * mix(.72, 1.1, r3 * r3 * .6 + .4 * r2);
   if (!guard) { len = r.len * g.fur2.y * mix(.7, 1.1, r3); }
   if (r.c.w > .15 + .7 * r3) { len = 0.; }
+  // scars: no hair on the scar itself, and hair that would lie across it is cut short, so it shows however long the fur is
+  let marks = u32(g.soft.w); var spot: array<vec2f, ${MAX_MARKS}>; var u0: array<vec2f, ${MAX_MARKS}>; var u1: array<vec2f, ${MAX_MARKS}>; var u2: array<vec2f, ${MAX_MARKS}>; var tr: Tri;
+  let ragged = jag(r.rest) + (r1 - .5) * .003;
+  if (marks > 0u) {
+    tr = tri(s); let w = unpack2x16unorm(s.bary);
+    for (var k = 0u; k < marks; k++) {
+      u0[k] = markPlace(k, s.i0); u1[k] = markPlace(k, s.i1); u2[k] = markPlace(k, s.i2); spot[k] = u0[k] * (1. - w.x - w.y) + u1[k] * w.x + u2[k] * w.y;
+      if (!isScar(k) || len <= 0. || abs(spot[k].x) > 2. || fract(r2 * 31.7) > g.marks[k].c.w) { continue; }
+      let way = stepOn(tr, r.dir, u0[k], u1[k], u2[k]); var t = 0.; let far = len; let here = markEdge(k, spot[k]) + ragged;
+      for (var i = 0; i < 7 && t < far; i++) { let e = markEdge(k, spot[k] + way * t) + ragged; if (e < 0.) { break; } t += max(e, .003); }
+      len = min(len * mix(.5, 1., smoothstep(0., .035, here)), select(t * 1.1 + .004 * r3, 0., here < 0.));
+    }
+  }
   var c = bend(r, max(len, 1e-4), r1, r2, select(.7, .42, guard));
   var pm = r.p + c.m; var pt = r.p + c.t;
   // two levels of clumping: small wisps gather first, then wisps gather into locks
@@ -284,6 +332,16 @@ fn bend(r: Root, len: f32, r1: f32, r2: f32, spread: f32) -> Curve {
     let amt = fly * g.fur.y * smoothstep(.006, .06, r.len) * select(mix(.35, .95, cl.r), mix(.7, 1., cl.r), k == 0u) * select(.8, 1., guard);
     pt = mix(pt, tgt, amt * q); pm = mix(pm, mid, amt * .42 * q);
   }
+  // paint sits on the outside of the fur: each part of a hair takes the colour of the spot it lies over, and the root stays mostly clean
+  var paint: array<vec4f, 3>;
+  for (var k = 0u; k < marks && len > 0.; k++) {
+    if (abs(spot[k].x) > 2.) { continue; } let m = g.marks[k];
+    let a = markEdge(k, spot[k]); let b = markEdge(k, spot[k] + stepOn(tr, pm - r.p, u0[k], u1[k], u2[k])); let c = markEdge(k, spot[k] + stepOn(tr, pt - r.p, u0[k], u1[k], u2[k]));
+    if (isScar(k)) { if (min(b, c) + ragged < -.001 && fract(r2 * 31.7) < m.c.w) { len = 0.; } continue; }
+    let dry = clamp(m.c.w * 1.6 - .75 * r2 - .5 * noise(r.rest * 60.) * (1. - m.c.w), 0., 1.); // thin paint misses hairs and wears off in spots
+    let on = vec3f(covered(a + ragged, .003) * .55, covered(b + ragged, .003), covered(c + ragged, .003)) * dry;
+    for (var i = 0; i < 3; i++) { let w = on[i]; paint[i] = vec4f(mix(paint[i].rgb, m.c.rgb, w / max(w + paint[i].a * (1. - w), 1e-4)), w + paint[i].a * (1. - w)); }
+  }
   let col = pattern(r.rest, r.n, r.a, r.b, r.c, r.d, r.tuft, r1, r2);
   let tone = mix(.62, 1.22, hash11(id * 4u + 3u)); let relH = clamp(len / max(r.len, 1e-4), 0., 1.);
   let under = select(1., 0., guard);
@@ -293,9 +351,9 @@ fn bend(r: Root, len: f32, r1: f32, r2: f32, spread: f32) -> Curve {
   // short hair is finer
   let wid = clamp(sqrt(q0(r) / .075), .34, 1.25) * mix(.75, 1.2, r2) * select(1.35, 1., guard);
   let o = id * 4u;
-  strandsOut[o] = vec4u(bitcast<vec3u>(r.p), packc(cr));
-  strandsOut[o + 1u] = vec4u(bitcast<vec3u>(pm), packc(cm * tone));
-  strandsOut[o + 2u] = vec4u(bitcast<vec3u>(pt), packc(ct * tone));
+  strandsOut[o] = vec4u(bitcast<vec3u>(r.p), packc(mix(cr, paint[0].rgb, paint[0].a)));
+  strandsOut[o + 1u] = vec4u(bitcast<vec3u>(pm), packc(mix(cm, paint[1].rgb, paint[1].a) * tone));
+  strandsOut[o + 2u] = vec4u(bitcast<vec3u>(pt), packc(mix(ct, paint[2].rgb, paint[2].a) * tone));
   strandsOut[o + 3u] = vec4u(octE(r.n), pack4x8unorm(vec4f(r.ao, relH, r1, select(.0, 1., guard))), bitcast<u32>(len), bitcast<u32>(wid));
 }
 // Coat colour at every vertex, for the undercoat layers.
@@ -601,9 +659,9 @@ struct F { @location(0) c: vec4f, @builtin(sample_mask) m: u32 };
 
 // The undercoat: a stack of see-through copies of the skin, each a little higher and leaning with the fur. Fine columns of
 // noise, fixed to the skin, line up from layer to layer and read as dense down between the strands.
-export const DOWN = COMMON + MESH_IN + LIGHT + HAIR + LIT + /* wgsl */`
+export const down = marked => COMMON + MESH_IN + LIGHT + HAIR + LIT + (marked ? MARKS + MARK_OR : '') + /* wgsl */`
 @group(0) @binding(5) var<storage, read> coat: array<vec4u>;
-struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) T: vec3f, @location(2) n: vec3f, @location(3) col: vec3f, @location(4) lit: vec4f, @location(5) rest: vec3f, @location(6) high: f32, @location(7) bare: f32, @location(8) glow: vec3f };
+struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) T: vec3f, @location(2) n: vec3f, @location(3) col: vec3f, @location(4) lit: vec4f, @location(5) rest: vec3f, @location(6) high: f32, @location(7) bare: f32, @location(8) glow: vec3f, ${marked ? MARK_PASS + `@location(${9 + MAX_MARKS / 2}) over: vec3f` : ''} };
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) layer: u32) -> V {
   let f = fixed_[v]; let N = nrm[v]; let q = grm[v]; let ra = unpack4x8unorm(f.ra); let rc = unpack4x8unorm(f.rc); var o: V;
   let h = 1. - (f32(layer) + .3) / max(g.soft.x, 1.);   // outermost first, so it hides the ones below
@@ -615,38 +673,51 @@ struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) T:
   let r = fract(f32(v & 1023u) * .618 + g.frame.z * .381966);
   let sun = through(o.w, keyMap, g.keyVp, g.range.x, g.frame.w, r, 2); let rim = through(o.w, rimMap, g.rimVp, g.range.y, .004, r, 2); o.glow = wanderBoth(o.col, o.n, sun, rim);
   o.lit = vec4f(sun.x, rim.x, N.w * mix(.06, .36, h * h), h * .4);
+  ${marked ? MARK_FILL + ' o.over = q.xyz * len * .6 * h * h;' : ''}
   return o;
 }
 struct F { @location(0) c: vec4f, @builtin(sample_mask) m: u32 };
 @fragment fn fs(i: V) -> F {
   var o: F; let size = fwidth(i.rest); let blur = smoothstep(.5, 1.4, max(size.x, max(size.y, size.z)) * 1000.);
   let tuft = mix(.55, 1.05, noise(i.rest * 210.)); let q = i.high / tuft;
-  let need = .2 + .62 * q * q + i.bare + (1. - min(g.soft.y * 1.6, 1.)) * .4; // how strong the noise must be here to be hair
+  var bare = i.bare; var col = i.col;
+${marked ? `  // how the flat skin of each mark runs across the picture tells which spot this layer has been combed over
+  let wx = dpdx(i.w); let wy = dpdy(i.w); ${MARK_LIST} let ga = dot(wx, wx); let gb = dot(wx, wy); let gc = dot(wy, wy); let gd = max(ga * gc - gb * gb, 1e-20); let ox = dot(i.over, wx); let oy = dot(i.over, wy);
+  let go = vec2f(gc * ox - gb * oy, ga * oy - gb * ox) / gd; var gx: array<vec2f, ${MAX_MARKS}>; for (var k = 0; k < ${MAX_MARKS}; k++) { gx[k] = dpdx(spots[k]) * go.x + dpdy(spots[k]) * go.y; }
+  let rough = jag(i.rest);
+  for (var k = 0u; k < u32(g.soft.w); k++) {
+    if (abs(spots[k].x) > 2.) { continue; } let m = g.marks[k]; let e = markEdge(k, spots[k]) + rough; let at = spots[k] + clamp(gx[k], vec2f(-.1), vec2f(.1)); let e2 = markEdge(k, at) + rough;
+    if (isScar(k)) { bare += covered(min(e, e2) - .001, .002) * m.c.w * 1.2 + (1. - smoothstep(0., .02, e2)) * i.high * m.c.w * .5; } else { col = mix(col, m.c.rgb, covered(e2, .003) * m.c.w * (.35 + .5 * i.high)); }
+  }` : ''}
+  let need = .2 + .62 * q * q + bare + (1. - min(g.soft.y * 1.6, 1.)) * .4; // how strong the noise must be here to be hair
   let v = noise(i.rest * 1000.); let edge = clamp((v - need) * 5. + .5, 0., 1.); let cov = mix(edge, clamp(1.25 - 1.35 * need, 0., 1.), blur);
   o.m = 0u; let s = u32(i.pos.x) * 1973u + u32(i.pos.y) * 9277u + u32(i.high * 97.) * 26699u + u32(g.frame.z) * 7919u;
   for (var k = 0u; k < 4u; k++) { if (hash11(s + k * 101u) < cov) { o.m |= 1u << k; } }
   if (o.m == 0u) { discard; }
   let lit = clamp(i.lit, vec4f(0.), vec4f(1.)); let V = safeN(g.cam.xyz - i.w);
-  o.c = vec4f(squeeze(shade(max(i.col * mix(.75 + .5 * v, 1., blur), vec3f(.003)), safeN(i.T), V, safeN(i.n), Lit(lit.x, lit.y, lit.z, lit.w, max(i.glow, vec3f(0.))), 0., false)), 1.);
+  o.c = vec4f(squeeze(shade(max(col * mix(.75 + .5 * v, 1., blur), vec3f(.003)), safeN(i.T), V, safeN(i.n), Lit(lit.x, lit.y, lit.z, lit.w, max(i.glow, vec3f(0.))), 0., false)), 1.);
   return o;
 }
 `;
 
 // Skin below the fur, plus eyes, nose, claws, teeth, mouth (chosen by instance index).
-export const BODY = COMMON + MESH_IN + PATTERN + LIGHT + /* wgsl */`
-struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) col: vec3f, @location(3) bare: f32, @location(4) ao: f32, @location(5) @interpolate(flat) kind: u32, @location(6) rest: vec3f, @location(7) dark: f32, @location(8) nose: f32 };
+export const body = marked => COMMON + MESH_IN + PATTERN + LIGHT + (marked ? MARKS + MARK_OR : '') + /* wgsl */`
+struct V { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) col: vec3f, @location(3) bare: f32, @location(4) ao: f32, @location(5) @interpolate(flat) kind: u32, @location(6) rest: vec3f, @location(7) dark: f32, @location(8) nose: f32, ${marked ? MARK_PASS : ''} };
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) kind: u32) -> V {
   let f = fixed_[v]; let N = nrm[v]; var o: V;
   o.w = pos[v].xyz; o.pos = g.vp * vec4f(o.w, 1.); o.n = N.xyz; o.ao = N.w; o.kind = kind; o.rest = f.rest;
   let c = unpack4x8unorm(f.rc); o.bare = c.w; let dk = unpack4x8unorm(f.rd); o.dark = dk.y; o.nose = dk.w;
   let k = pattern(f.rest, N.xyz, unpack4x8unorm(f.ra), unpack4x8unorm(f.rb), c, dk, pos[v].w, .5, .5);
   o.col = mix(k.root, k.mid, .4);
+  ${marked ? MARK_FILL : ''}
   return o;
 }
 fn ggx(nh: f32, a: f32) -> f32 { let d = nh * nh * (a * a - 1.) + 1.; return a * a / (3.14159 * d * d); }
 @fragment fn fs(i: V) -> @location(0) vec4f {
   var n = safeN(i.n); let V = safeN(g.cam.xyz - i.w);
   var alb = vec3f(.022, .018, .017); var rough = .48; var glow = vec3f(0.); var spec = .04; var fuzz = 0.;
+  ${marked ? `${MARK_LIST} let wx = dpdx(i.w); let wy = dpdy(i.w); var bumps: array<vec2f, ${MAX_MARKS}>; var edges: array<f32, ${MAX_MARKS}>; let ragged = jag(i.rest);
+  for (var k = 0; k < ${MAX_MARKS}; k++) { var e = 1.; if (k < i32(g.soft.w)) { e = markEdge(u32(k), spots[k]) + ragged; } edges[k] = e; let h = smoothstep(.0015, -.006, e); bumps[k] = vec2f(dpdx(h), dpdy(h)); }` : ''}
   if (i.kind == 0u) {
     fuzz = 1. - i.bare; alb = mix(mix(vec3f(.075, .036, .033), alb, max(i.dark, step(i.bare, .3))), i.col * .3, fuzz); rough = mix(.45, .9, fuzz);
     let bump = noise(i.rest * 420.) - .5; n = safeN(n + (bump * .3) * vec3f(noise(i.rest * 300.) - .5, bump, noise(i.rest * 260.) - .5));
@@ -656,6 +727,16 @@ fn ggx(nh: f32, a: f32) -> f32 { let d = nh * nh * (a * a - 1.) + 1.; return a *
       let q = i.rest * 760.; let peb = vec3f(noise(q), noise(q + 9.), noise(q + 21.)) + .5 * vec3f(noise(q * 2.1), noise(q * 2.1 + 9.), noise(q * 2.1 + 21.)) - .75;
       n = safeN(mix(n, safeN(i.n) + peb * .16, pad)); alb = mix(alb, vec3f(.008, .0072, .0078), pad); rough = mix(rough, .4, pad); fuzz *= 1. - pad;
     }
+${marked ? `    for (var k = 0u; k < u32(g.soft.w); k++) {
+      if (edges[k] > .02) { continue; } let m = g.marks[k];
+      if (!isScar(k)) { alb = mix(alb, m.c.rgb * mix(.8, .45, fuzz), covered(edges[k], .0015) * m.c.w * (.75 + .25 * noise(i.rest * 90.))); continue; }
+      // scar tissue: a raised, slightly shiny ridge, red while fresh and pale once old, with sore skin at its edge
+      let on = covered(edges[k], .0012); let old = m.a.w; let streak = noise(i.rest * vec3f(260., 60., 260.)); let deep_ = smoothstep(0., -.005, edges[k]);
+      let blot = noise(i.rest * 75.);
+      let tissue = mix(mix(vec3f(.11, .022, .018), vec3f(.17, .018, .015), deep_), mix(vec3f(.12, .06, .05), mix(vec3f(.23, .125, .105), vec3f(.31, .21, .185), blot), deep_), old) * (.65 + .55 * streak) * mix(1., .75 + .25 * deep_, i.ao) * mix(1., .45 + 1.1 * noise(i.rest * 34. + 7.), smoothstep(-.012, -.03, edges[k])); // wide scars are blotchy
+      alb = mix(alb, tissue, on); fuzz *= 1. - on; rough = mix(rough, mix(.33, .42, old), on);
+      let a = cross(wy, n); let b = cross(n, wx); let det = dot(wx, a); n = safeN(abs(det) * n - sign(det) * mix(-.0016, .0028, smoothstep(.1, .5, old)) * (bumps[k].x * a + bumps[k].y * b));
+    }` : ''}
   } else if (i.kind == 1u) {
     let side = sign(i.rest.x); let d = dot(n, safeN(vec3f(side * .42, .02, 1.))); let r = acos(clamp(d, -1., 1.));
     let iris = (1. - smoothstep(.7, .78, r)); let fib = .7 + .5 * noise(vec3f(atan2(n.y, n.x) * 9., r * 4., side));
