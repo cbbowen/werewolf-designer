@@ -4,8 +4,10 @@ import { ENVIRONMENTS } from './fur.js';
 // One more surrounding for the fur renderer, same fields as its own list.
 ENVIRONMENTS.bloodmoon = { top: [.16, .07, .09], mid: [.30, .10, .08], low: [.07, .03, .03], glow: [2.0, .42, .20], at: [165, 22, 14], bg0: [.12, .020, .016], bg1: [.045, .012, .016], floor: [.085, .035, .032] };
 
-// Base models. The original is werewolf.bin; the others hold only the places of the same vertices and their joints.
-export const BASES = { original: { label: 'Original' }, bodybuilder: { label: 'Bodybuilder', file: 'bodybuilder.bin' }, strut: { label: 'Strut', file: 'strut.bin' } };
+// Base models. Lithe is the original, werewolf.bin; the others hold only the places of the same vertices and their joints.
+// Saved designs store the key on the left, so change only the label to rename one.
+export const BASES = { original: { label: 'Lithe' }, bodybuilder: { label: 'Bodybuilder', file: 'bodybuilder.bin' }, strut: { label: 'Muscular', file: 'strut.bin' } };
+export const FIRST_BASE = 'strut'; // what a new visitor sees
 
 export const PRESETS = {
   'Alpha brute': { hunch: .15, headSize: -.1, neck: .7, shoulders: .8, chest: .8, upperArm: .8, forearm: .7, hands: .35, thighs: .5, calves: .4, muzzleDepth: .35, muzzleWidth: .3, jawWidth: .6, brow: .6, browAngle: .4, eyeSize: -.2, earSize: -.25, fangs: .3 },

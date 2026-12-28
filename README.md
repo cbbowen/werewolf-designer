@@ -11,7 +11,7 @@ You need a browser with WebGPU, such as a current version of Chrome or Edge.
 - `index.html`, `app.js`: page, controls, camera, history, adaptive drawing. The canvas fills the window, and the camera centres the model in whatever space the controls leave free
 - `choices.js`: starting shapes, coats, surroundings and the coat, fur and light controls
 - `werewolf-model.js`, `werewolf.bin`: the sculpted mesh, and the code that applies the sliders to it
-- `bodybuilder.bin`, `strut.bin`: other base models (see below)
+- `bodybuilder.bin`, `strut.bin`: the Bodybuilder and Muscular base models (see below). The original in `werewolf.bin` is shown as Lithe; Muscular is the one a new visitor sees
 - `pose.js`: the poses, and the code that fits a pose to any build. To add one, add an entry to `POSES` and put its name in a group in `POSE_GROUPS`
 - `fur.js`, `shaders.js`: the WebGPU fur renderer
 - `marks.js`: scars and painted markings: the shapes, the places, and the map that wraps a shape onto the skin
