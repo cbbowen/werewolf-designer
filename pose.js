@@ -198,18 +198,24 @@ export const quatOf = m => { // row-major 3x3 rotation
 };
 
 // ---------------------------------------------------------------- fingers: there are no finger bones, so each finger bends as a curve at its three knuckles
-const W = [.64, 1.07, .06], big = p => p.map((v, i) => W[i] + (v - W[i]) * 1.17), CHAINS = [];
+const W = [.64, 1.07, .06], big = p => p.map((v, i) => W[i] + (v - W[i]) * 1.17);
+export const LONG = []; // the knuckles as sculpted, before hands.js shortens the fingers
 { const z = [.142, .097, .051, .008], dz = [.034, .012, -.012, -.036], L = [.062, .07, .066, .054], y = [.932, .918, .920, .935]; // must match sculpt/sdf.h
-  for (let i = 0; i < 4; i++) { const a = [.648, y[i], z[i]], b = add(a, [.012, -L[i], dz[i] * .7]), c = add(b, [-.018, -L[i] * .8, dz[i] * .45]), t = add(c, [-.026, -L[i] * .42, dz[i] * .2]); CHAINS.push([a, b, c, t].map(big)); }
-  CHAINS.push([[.625, .985, .145], [.612, .93, .185], [.60, .885, .195], [.592, .862, .193]].map(big)); }
+  for (let i = 0; i < 4; i++) { const a = [.648, y[i], z[i]], b = add(a, [.012, -L[i], dz[i] * .7]), c = add(b, [-.018, -L[i] * .8, dz[i] * .45]), t = add(c, [-.026, -L[i] * .42, dz[i] * .2]); LONG.push([a, b, c, t].map(big)); }
+  LONG.push([[.625, .985, .145], [.612, .93, .185], [.60, .885, .195], [.592, .862, .193]].map(big)); }
+const SHORT = [.18, .20, .19, .14, .12], FROM = [.030, .030, .030, .030, .070]; // share each finger loses, index to little and thumb, and how far past its first knuckle that starts (metres)
+export function shorten(p, f) { const [a, , , t] = LONG[f], u = nrm(sub(t, a)), d = dot(sub(p, a), u) - FROM[f], e = d <= -.01 ? 0 : d < .01 ? (d + .01) ** 2 / .04 : d; return add(p, mulS(u, -SHORT[f] * e)); }
+export const CHAINS = LONG.map((c, f) => c.map(p => shorten(p, f)));
 const FAN = [1.5, .5, -.5, -1.5, 1], sst = (a, b, x) => { const t = max(0, min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 /** Which finger every hand vertex belongs to and how far past each knuckle it is: index, finger, side, three weights. */
-export function bakeFingers(rest, count, isHand) {
+export function bakeFingers(rest, count, isHand, chains = CHAINS) {
   const out = [];
   for (let i = 0; i < count; i++) {
-    if (!isHand(i)) continue; const s = rest[i * 4] < 0 ? -1 : 1, p = [rest[i * 4] * s, rest[i * 4 + 1], rest[i * 4 + 2]]; let best = 9, f = 0;
-    CHAINS.forEach((c, n) => { for (let k = 0; k < 3; k++) { const a = c[k], d = sub(c[k + 1], a), t = max(k ? 0 : -.3, min(k === 2 ? 3 : 1, dot(sub(p, a), d) / dot(d, d))), e = len(sub(p, add(a, mulS(d, t)))); if (e < best) { best = e; f = n; } } });
-    const c = CHAINS[f], w = [0, 1, 2].map(k => sst(-.020 + k * .004, .020 - k * .004, dot(sub(p, c[k]), nrm(sub(c[k + 1], c[max(0, k - 1)])))));
+    if (!isHand(i)) continue; const s = rest[i * 4] < 0 ? -1 : 1, p = [rest[i * 4] * s, rest[i * 4 + 1], rest[i * 4 + 2]]; let best = 9, f = 0; const off = [];
+    chains.forEach((c, n) => { for (let k = 0; k < 3; k++) { const a = c[k], d = sub(c[k + 1], a), t = max(k ? 0 : -.3, min(k === 2 ? 3 : 1, dot(sub(p, a), d) / dot(d, d))), e = len(sub(p, add(a, mulS(d, t)))); off[n] = min(off[n] ?? 9, e); if (e < best) { best = e; f = n; } } });
+    const c = chains[f], w = [0, 1, 2].map(k => sst(-.020 + k * .004, .020 - k * .004, dot(sub(p, c[k]), nrm(sub(c[k + 1], c[max(0, k - 1)])))));
+    // the ball of the thumb swings less and less toward the palm, so the skin between them stretches instead of folding over
+    if (f === 4) { const d = sub(p, c[0]), u = nrm(sub(c[1], c[0])); w[0] *= max(sst(0, .035, min(off[0], off[1], off[2], off[3]) - best), sst(.06, .10, dot(d, u))); }
     if (w[0] > .001) out.push(i, f, s, ...w);
   }
   return Float32Array.from(out);
