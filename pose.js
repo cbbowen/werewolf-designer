@@ -199,7 +199,7 @@ export const quatOf = m => { // row-major 3x3 rotation
 
 // ---------------------------------------------------------------- fingers: there are no finger bones, so each finger bends as a curve at its three knuckles
 const W = [.64, 1.07, .06], big = p => p.map((v, i) => W[i] + (v - W[i]) * 1.17);
-export const LONG = []; // the knuckles as sculpted, before hands.js shortens the fingers
+export const LONG = []; // the knuckles as sculpted, before paws.js shortens the fingers
 { const z = [.142, .097, .051, .008], dz = [.034, .012, -.012, -.036], L = [.062, .07, .066, .054], y = [.932, .918, .920, .935]; // must match sculpt/sdf.h
   for (let i = 0; i < 4; i++) { const a = [.648, y[i], z[i]], b = add(a, [.012, -L[i], dz[i] * .7]), c = add(b, [-.018, -L[i] * .8, dz[i] * .45]), t = add(c, [-.026, -L[i] * .42, dz[i] * .2]); LONG.push([a, b, c, t].map(big)); }
   LONG.push([[.625, .985, .145], [.612, .93, .185], [.60, .885, .195], [.592, .862, .193]].map(big)); }

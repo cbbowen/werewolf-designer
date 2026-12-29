@@ -5,7 +5,7 @@
 // Topology and vertex order never change; sliders rewrite position, normal and groom only.
 
 import { POSES, POSE_GROUPS, REST, solve, blend, bones, quatOf, bakeFingers, curlFingers } from './pose.js';
-import { makePaws } from './hands.js';
+import { makePaws } from './paws.js';
 export { POSES, POSE_GROUPS };
 
 // ---------------------------------------------------------------- sliders

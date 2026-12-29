@@ -1,6 +1,6 @@
-// Turns the plain hands of werewolf.bin into paws, once at load: finer triangles on the palm, slightly shorter fingers, raised pads, and
-// short fur between them. All of it is measured on the sculpted model (metres, left hand, palm toward -X, fingers down, thumb toward +Z).
-// readBase in werewolf-model.js carries the result over to the other base models, scaled to the size of their hands.
+// Turns the plain hands and feet of werewolf.bin into paws, once at load: finer triangles on palms and soles, slightly shorter fingers, raised
+// pads, and short fur between them. All of it is measured on the sculpted model, left side (metres; palm toward -X, fingers down, thumb toward +Z;
+// toes toward +Z). readBase in werewolf-model.js carries the result over to the other base models, scaled to the size of their hands and feet.
 import { CHAINS, LONG, bakeFingers, shorten } from './pose.js';
 
 // The palm: ellipses given by middle [z, y], half width, half height, and tilt (radians, + turns the lower end toward the thumb).
@@ -12,6 +12,10 @@ const PALM = [
 ];
 // One pad under each fingertip, index to little finger and thumb: half width, half length, how far back from the last joint, height
 const TIPS = [[.0195, .026, .008, .0085], [.0205, .028, .008, .009], [.0200, .027, .008, .009], [.0180, .024, .007, .008], [.0225, .028, .006, .009]];
+// The sole: middle [x, z], half width, half length, tilt (+ turns the front end toward the outside). One pad of three lobes, its point toward the toes, and one pad under each toe
+const SOLE = { rise: .0135, lobes: [[.288, .034, .053, .046, 0], [.243, -.010, .044, .036, .35], [.333, -.010, .044, .036, -.35]] };
+const TOES = [[.190, .125, .0245, .032, -.12], [.251, .149, .0265, .034, -.04], [.322, .147, .0265, .034, .06], [.385, .117, .0245, .032, .18]], TOE_RISE = .0125;
+const FLAT = [.024, .016];                       // the round sole is first flattened to this height, this softly, so the pads end up where the sole touched the ground
 const CREASE = .0022, MELT = .020, EDGE = .008; // half width of the creases; how softly lobes join; how gradually the mask runs across a pad's edge (more than one triangle)
 const FUR = [.009, .013];                        // length between the pads: on the fingers, on the palm
 
@@ -21,18 +25,18 @@ const join = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; retu
 const oval = (u, v, a, b) => (1 - Math.hypot(u / a, v / b)) * Math.min(a, b);            // about the distance inside the edge
 const dome = (d, r) => d <= 0 ? 0 : Math.sqrt(1 - (1 - Math.min(d / r, 1)) ** 2);       // steep at the edge, flat on top
 
-const HAND = [12, 20], onHand = (raw, i) => { let w = 0; for (let k = i * 6; k < i * 6 + 6; k++) if (HAND.includes(raw.bones[k])) w += raw.weights[k]; return w; };
+const HAND = [12, 20], FOOT = [16, 24], on_ = (raw, i, set) => { let w = 0; for (let k = i * 6; k < i * 6 + 6; k++) if (raw.weights[k] && set.includes(raw.bones[k])) w += raw.weights[k]; return w; }, onHand = (raw, i) => on_(raw, i, HAND), onFoot = (raw, i) => on_(raw, i, FOOT);
 
-function normals(raw, H, hand) { // for the skin of the hands only
+function normals(raw, H, hand) { // for the skin of hands and feet only
   const N = new Float32Array(H.weldCount * 3), P = raw.rest, F = raw.index, g = H.groups[0];
   for (let t = g.start; t < g.start + g.count; t += 3) { if (!hand[F[t]] && !hand[F[t + 1]] && !hand[F[t + 2]]) continue; const [a, b, c] = [F[t] * 3, F[t + 1] * 3, F[t + 2] * 3], n = cross([P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]], [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]]); for (let k = 0; k < 3; k++) { const o = raw.weld[F[t + k]] * 3; N[o] += n[0]; N[o + 1] += n[1]; N[o + 2] += n[2]; } }
   return i => { const o = raw.weld[i] * 3; return nrm([N[o], N[o + 1], N[o + 2]]); };
 }
 
-/** Split each palm triangle in four. New vertices go at the end; returns the two old ones each lies between. */
+/** Split each triangle of palms and soles in four. New vertices go at the end; returns the two old ones each lies between. */
 function refine(raw, H) {
-  const hand = Uint8Array.from({ length: H.vertexCount }, (_, i) => onHand(raw, i) > 0 ? 1 : 0), n0 = H.vertexCount, F = raw.index, W = raw.weld, g = H.groups[0], bare = new Uint8Array(n0), cut = new Map(), key = (a, b) => a < b ? a * H.weldCount + b : b * H.weldCount + a, N = normals(raw, H, hand);
-  for (let i = 0; i < n0; i++) bare[i] = !raw.part[i] && raw.regions[i * 16 + 11] > 20 && onHand(raw, i) > 100 ? 1 : 0;
+  const hand = Uint8Array.from({ length: H.vertexCount }, (_, i) => onHand(raw, i) + onFoot(raw, i) > 0 ? 1 : 0), n0 = H.vertexCount, F = raw.index, W = raw.weld, g = H.groups[0], bare = new Uint8Array(n0), cut = new Map(), key = (a, b) => a < b ? a * H.weldCount + b : b * H.weldCount + a, N = normals(raw, H, hand);
+  for (let i = 0; i < n0; i++) bare[i] = !raw.part[i] && raw.regions[i * 16 + 11] > 20 && Math.max(onHand(raw, i), onFoot(raw, i)) > 100 ? 1 : 0;
   const near = new Uint8Array(H.weldCount);
   for (let t = g.start; t < g.start + g.count; t += 3) if (bare[F[t]] || bare[F[t + 1]] || bare[F[t + 2]]) for (let k = 0; k < 3; k++) { const a = W[F[t + k]], b = W[F[t + (k + 1) % 3]]; near[a] = near[b] = 1; if (!cut.has(key(a, b))) cut.set(key(a, b), H.weldCount + cut.size); }
   const pairs = [], welds = [], made = new Map(), skin = [];
@@ -62,7 +66,7 @@ function refine(raw, H) {
 /** Works on the arrays of werewolf.bin and its header in place. Returns a function that does the same to the places of another base model. */
 export function makePaws(raw, H) {
   const n0 = H.vertexCount, pairs = refine(raw, H), n = H.vertexCount, flat = raw.rest.slice(), P = raw.rest, R = raw.regions;
-  const list = [], hand = new Uint8Array(n); for (let i = 0; i < n; i++) { const w = onHand(raw, i); if (w) hand[i] = 1; if (w > 60) { hand[i] = 2; list.push(i); } }
+  const list = [], feet = [], hand = new Uint8Array(n); for (let i = 0; i < n; i++) { const w = onHand(raw, i); if (w) hand[i] = 1; if (w > 60) { hand[i] = 2; list.push(i); } else if (onFoot(raw, i)) { hand[i] = 1; if (!raw.part[i]) feet.push(i); } }
   const at = i => [Math.abs(P[i * 3]), P[i * 3 + 1], P[i * 3 + 2]], put = (i, p) => { const s = P[i * 3] < 0 ? -1 : 1; P[i * 3] = p[0] * s; P[i * 3 + 1] = p[1]; P[i * 3 + 2] = p[2]; };
 
   // shorter fingers. Claws keep their size and move with the fingertip
@@ -87,18 +91,29 @@ export function makePaws(raw, H) {
     if (d > 0) ao = .5 + .5 * sst(0, .5, h / .012);
     let dir = nrm([-.1, -1, 0]);
     if (w > 0) { const t = tips[f], q = sub(p, t.mid), T = TIPS[f], e = Math.min(oval(dot(q, t.side), dot(q, t.e), T[0], T[1]), (dot(v, t.up) - .05) * .03); dir = nrm(dir.map((c, k) => c + (t.e[k] - c) * w)); if (w > .5 && e > d) { d = e; h = T[3] * dome(d, .013); ao = 1; } }
-    const pad = cl(.5 + d / EDGE, 0, 1); out.push([i, p.map((c, k) => c + v[k] * h)]);
+    dress(i, v, d, p.map((c, k) => c + v[k] * h), ao, FUR[1] + (FUR[0] - FUR[1]) * w, dir);
+  }
+  for (const i of feet) {
+    const p = at(i), v = face(i), was = R[i * 16 + 11] / 255, q = [p[0], join(p[1], FLAT[0], FLAT[1]), p[2]]; if (was < .02) { if (q[1] !== p[1]) out.push([i, q]); continue; }
+    const under = (-v[1] - .15) * .03, at2 = ([x, z, a, b, r]) => { const c = Math.cos(r), s = Math.sin(r), X = p[0] - x, Z = p[2] - z; return oval(c * X - s * Z, s * X + c * Z, a, b); };
+    const lobes = SOLE.lobes.map(at2), sole = Math.min(lobes.reduce((a, b) => join(a, b, .028)), under), toe = Math.min(Math.max(...TOES.map(at2)), under);
+    const h = sole > toe ? SOLE.rise * (.7 * dome(sole, .016) + .3 * dome(Math.min(Math.max(...lobes), under), .024)) : TOE_RISE * dome(toe, .015), down = nrm([v[0], v[1] - 1, v[2]]);
+    dress(i, v, Math.max(sole, toe), q.map((c, k) => c + down[k] * h), 1, FUR[1], [0, -.1, 1]);
+  }
+  function dress(i, v, d, to, ao, fur, dir) { // where the vertex goes, and what covers it
+    const pad = cl(.5 + d / EDGE, 0, 1); out.push([i, to]);
     R[i * 16 + 15] = Math.round(pad * 255); R[i * 16 + 11] = Math.round(sst(.15, .6, pad) * 255); R[i * 16 + 13] = 255; raw.ao[i] *= ao;
-    raw.furLength[i] = Math.max(raw.furLength[i], Math.round(1000 * (FUR[1] + (FUR[0] - FUR[1]) * w)));
+    raw.furLength[i] = Math.max(raw.furLength[i], Math.round(1000 * fur));
     const l = dot(dir, v), s = P[i * 3] < 0 ? -1 : 1, g = nrm(dir.map((c, k) => c - v[k] * l)); for (let k = 0; k < 3; k++) raw.groom[i * 3 + k] = Math.round(g[k] * (k ? 1 : s) * 32767);
   }
   for (const [i, p] of out) put(i, p);
 
-  const shift = []; for (const i of list) for (let k = 0; k < 3; k++) if (P[i * 3 + k] !== flat[i * 3 + k]) { shift.push(i); break; }
+  const shift = []; for (const i of [...list, ...feet]) for (let k = 0; k < 3; k++) if (P[i * 3 + k] !== flat[i * 3 + k]) { shift.push(i); break; }
   for (let i = n0; i < n; i++) for (let k = 0; k < 3; k++) flat[i * 3 + k] = (flat[pairs[(i - n0) * 2] * 3 + k] + flat[pairs[(i - n0) * 2 + 1] * 3 + k]) / 2;
   const moves = [...new Set([...shift, ...Array.from({ length: n - n0 }, (_, j) => n0 + j)])];
+  const foot = new Set(feet), spread = (X, w) => { let m = 0, s = 0; const l = feet.filter(i => i < n0 && X[i * w] > 0); for (const i of l) m += X[i * w + 2]; m /= l.length; for (const i of l) s += (X[i * w + 2] - m) ** 2; return Math.sqrt(s / l.length); }, long0 = spread(flat, 3);
   return (rest, size) => { // rest: x y z 0 for every vertex, with the first n0 filled in
     for (let i = n0; i < n; i++) for (let k = 0; k < 3; k++) rest[i * 4 + k] = (rest[pairs[(i - n0) * 2] * 4 + k] + rest[pairs[(i - n0) * 2 + 1] * 4 + k]) / 2;
-    for (const i of moves) for (let k = 0; k < 3; k++) rest[i * 4 + k] += (P[i * 3 + k] - flat[i * 3 + k]) * size;
+    const s = spread(rest, 4) / long0; for (const i of moves) for (let k = 0; k < 3; k++) rest[i * 4 + k] += (P[i * 3 + k] - flat[i * 3 + k]) * (foot.has(i) ? s : size);
   };
 }

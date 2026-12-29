@@ -750,7 +750,7 @@ fn ggx(nh: f32, a: f32) -> f32 { let d = nh * nh * (a * a - 1.) + 1.; return a *
     // the nose and the paw pads: the edge is a smooth line through the interpolated distance, not the mesh triangles
     let pad = smoothstep(.47, .53, i.nose);
     if (pad > 0.) {
-      let paw = i.rest.y < 1.6; // the pads of the hands use the same channel: greyer, drier, with a coarser grain, and worn smooth in spots
+      let paw = i.rest.y < 1.6; // the pads of hands and feet use the same channel: greyer, drier, with a coarser grain, and worn smooth in spots
       let q = i.rest * select(760., 520., paw); let peb = vec3f(noise(q), noise(q + 9.), noise(q + 21.)) + .5 * vec3f(noise(q * 2.1), noise(q * 2.1 + 9.), noise(q * 2.1 + 21.)) - .75;
       n = safeN(mix(n, safeN(i.n) + peb * select(.16, .4, paw), pad));
       let worn = noise(i.rest * 70.); alb = mix(alb, select(vec3f(.008, .0072, .0078), mix(vec3f(.010, .0085, .0085), vec3f(.020, .0165, .016), worn), paw), pad); rough = mix(rough, select(.4, mix(.62, .48, worn), paw), pad); fuzz *= 1. - pad;

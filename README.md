@@ -13,7 +13,7 @@ You need a browser with WebGPU, such as a current version of Chrome or Edge.
 - `werewolf-model.js`, `werewolf.bin`: the sculpted mesh, and the code that applies the sliders to it
 - `bodybuilder.bin`, `strut.bin`: the Bodybuilder and Muscular base models (see below). The original in `werewolf.bin` is shown as Lithe; Muscular is the one a new visitor sees
 - `pose.js`: the poses, and the code that fits a pose to any build. To add one, add an entry to `POSES` and put its name in a group in `POSE_GROUPS`
-- `hands.js`: the paw pads, worked out once at load
+- `paws.js`: the paw pads, worked out once at load
 - `fur.js`, `shaders.js`: the WebGPU fur renderer
 - `marks.js`: scars and painted markings: the shapes, the places, and the map that wraps a shape onto the skin
 - `marschner.js`: how one hair scatters light, tabulated once at start for the shader
@@ -77,7 +77,7 @@ An ear is thin enough for light to cross it. `earGlow` in `shaders.js` lights th
 
 ## Paw pads
 
-`werewolf.bin` holds plain hands. `makePaws` in `hands.js` turns them into paws when the page loads: a pad under each fingertip, three on the palm (an arch below the fingers, the ball of the thumb and the heel of the hand), and short fur in between. It splits the palm's triangles in four first, so the pads have round edges. `PALM` and `TIPS` hold their places, sizes and heights. `SHORT` in `pose.js` sets how much shorter the fingers get. Other base models get the same change, scaled to their hands. The feet are as sculpted.
+`werewolf.bin` holds plain hands and feet. `makePaws` in `paws.js` turns them into paws when the page loads: a pad under each fingertip, three on the palm (an arch below the fingers, the ball of the thumb and the heel of the hand), one under each toe, a three-lobed one on the sole, and short fur in between. It splits the triangles of palms and soles in four first, so the pads have round edges. `PALM`, `TIPS`, `SOLE` and `TOES` hold their places, sizes and heights. The sole is flattened a little before the pads are added, so the feet stand at the same height as before. `SHORT` in `pose.js` sets how much shorter the fingers get. Other base models get the same change, scaled to their hands and feet.
 
 The pads use the `nose` region to tell the shader where bare, grained skin is, and they are real bumps in the mesh, so they cast shadows.
 
