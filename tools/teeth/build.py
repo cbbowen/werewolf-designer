@@ -75,25 +75,25 @@ def blade(pts, wo, wi, fall, lean, n, k):
     return np.array(V), [t for t in F if len(set(t)) == 3], loop
 
 def fang(H, md, bl, lean, back, splay, rings=15, seg=20):
-    """A canine: thick at the gum, curving back, with a rounded tip, a cutting edge behind and a fainter one at the inner front."""
-    t = np.linspace(0, 1, rings) ** .82; V, F = [], []
-    mid = lambda s: np.array([lean * s - back * s ** 2.2, splay * (.62 * s + .38 * s * (2 - s)), H * s])
+    """A canine: thick at the gum, curving back, with a rounded tip, a cutting edge behind and a fainter one at the inner front.
+    Its root carries on straight down the lean of the crown, so a tusk that splays out meets the skin without a kink."""
+    t = np.r_[-.30, -.20, -.10, np.linspace(0, 1, rings) ** .82]; rings = len(t); V, F = [], []
+    mid = lambda s: np.array([lean * s - back * max(0, s) ** 2.2, splay * s * (1.38 - .38 * max(0, s)), H * s])
     for i, s in enumerate(t[:-1]):
-        d = mid(min(1, s + .01)) - mid(max(0, s - .01)); d /= np.linalg.norm(d); a = np.array([1, 0, 0]) - d * d[0]; a /= np.linalg.norm(a); b = np.cross(d, a); b *= np.sign(b[1])
-        g = (1 - s ** 1.45) ** .80 * (1 + .05 * np.sin(np.pi * min(1, s / .3)))
-        if i == 0: a, b = np.array([1., 0, 0]), np.array([0, 1., 0])
+        d = mid(min(1, s + .01)) - mid(s - .01); d /= np.linalg.norm(d); a = np.array([1, 0, 0]) - d * d[0]; a /= np.linalg.norm(a); b = np.cross(d, a); b *= np.sign(b[1])
+        g = (1 - max(0, s) ** 1.45) ** .80 * (1 + .05 * np.sin(np.pi * np.clip(s / .3, 0, 1))) * (1 - 2 * min(0, s) ** 2)
         for j in range(seg):
-            f = 2 * np.pi * j / seg; near = lambda c, w: np.exp(-((f - c + np.pi) % (2 * np.pi) - np.pi) ** 2 / w ** 2); on = min(1, s * 5)
-            r = 1 + on * (.085 * near(np.pi, .24) + .06 * near(-.75, .22) - .030 * near(np.pi - .62, .24) - .030 * near(-1.35, .24)); flat = .86 if np.sin(f) < 0 else 1
+            f = 2 * np.pi * j / seg; near = lambda c, w: np.exp(-((f - c + np.pi) % (2 * np.pi) - np.pi) ** 2 / w ** 2); on = np.clip(s * 5, 0, 1)
+            r = 1 + on * (.085 * near(np.pi, .24) + .06 * near(-.75, .22) - .030 * near(np.pi - .62, .24) - .030 * near(-1.35, .24)); flat = 1 + .14 * min(0, np.sin(f))
             V.append(mid(s) + a * np.cos(f) * r * g * md / 2 + b * np.sin(f) * r * g * bl / 2 * flat)
     n = rings - 1; tip = len(V); V.append(mid(1))
     for i in range(n - 1):
         for j in range(seg): A, B = i * seg + j, i * seg + (j + 1) % seg; F += [(A, B, B + seg), (A, B + seg, A + seg)]
     F += [((n - 1) * seg + j, (n - 1) * seg + (j + 1) % seg, tip) for j in range(seg)]
-    return np.array(V), F, list(range(seg))
+    return np.array(V), F, list(range(3 * seg, 4 * seg))
 
 def tooth(name):
-    """Crown and a skirt that goes down into the gum. Returns points in mm, faces, height share of each point, and how far it reaches out and in at the gum."""
+    """Crown and a root or skirt that goes down into the gum. Returns points in mm, faces, height share of each point, and how far it reaches out and in at the gum."""
     if name in FANG: V, F, loop = fang(*FANG[name]); H = FANG[name][0]
     elif name in INCISOR: w, H, thick, lobes = INCISOR[name]; V, F, loop = blade([(x * w / 2, y * H) for x, y in lobes], thick / 2, thick / 2, .62, 0, 13, 3); V[:, 1] -= .10 * V[:, 2]
     else: V, F, loop = blade(*CHEEK[name], *((25, 4) if name in ('P4', 'm1') else (17, 4) if name in ('M1', 'M2', 'P3', 'p4') else (13, 3))); V *= [LENGTH, BIG, BIG]; H = V[:, 2].max()
@@ -106,7 +106,7 @@ def tooth(name):
             for j in range(m): V.append(np.array([P[j, 0] + o[j, 0] * e, P[j, 1] + o[j, 1] * e, y])); tall.append(0)
             if prev: F.extend(t for j in range(m) for t in ((prev[j], cur[j], cur[(j + 1) % m]), (prev[j], cur[(j + 1) % m], prev[(j + 1) % m])))
             prev = cur
-    strip([(-.2, -4), (-1.2, -8)], loop)
+    if name not in FANG: strip([(-.2, -4), (-1.2, -8)], loop)
     return np.array(V), np.array(F), np.array(tall), (P[:, 1].max(), -P[:, 1].min())
 
 def orient(V, F):
