@@ -5,6 +5,7 @@
 // Topology and vertex order never change; sliders rewrite position, normal and groom only.
 
 import { POSES, POSE_GROUPS, REST, solve, blend, bones, quatOf, bakeFingers, curlFingers } from './pose.js';
+import { makePaws } from './paws.js';
 export { POSES, POSE_GROUPS };
 
 // ---------------------------------------------------------------- sliders
@@ -120,6 +121,7 @@ export class WerewolfModel {
     const jl = new DataView(buffer).getUint32(0, true), H = this.header = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, jl)));
     const T = { '<f4': Float32Array, '<u4': Uint32Array, '<u2': Uint16Array, '<i2': Int16Array, '|u1': Uint8Array };
     const raw = {}; for (const [k, a] of Object.entries(H.arrays)) raw[k] = new T[a.type](buffer, 4 + jl + a.offset, a.length);
+    this._fileCount = H.vertexCount; this._paws = makePaws(raw, H); // adds vertices
     const n = this.vertexCount = H.vertexCount; this.indexCount = H.indexCount; this.groups = H.groups; this.regionNames = H.regionNames;
     const A = this.arrays = { position: new Float32Array(n * 4), normal: new Float32Array(n * 4), groom: new Float32Array(n * 4), rest: new Float32Array(n * 4),
       uv: new Float32Array(n * 2), regionsA: new Uint8Array(n * 4), regionsB: new Uint8Array(n * 4), regionsC: new Uint8Array(n * 4), regionsD: new Uint8Array(n * 4), index: raw.index };
@@ -140,8 +142,9 @@ export class WerewolfModel {
 
   /** Read another base model: the same vertices in other places, with its own joints (see README.md). */
   readBase(buffer) {
-    const l = new DataView(buffer).getUint32(0, true), H = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, l))), n = this.vertexCount; if (H.format !== 'werewolf-shape' || H.vertexCount !== n) throw new Error('That base model does not fit this version of the designer');
-    const q = new Uint16Array(buffer, 4 + l, n * 3), rest = new Float32Array(n * 4); for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) rest[i * 4 + k] = H.lo[k] + q[i * 3 + k] / 65535 * (H.hi[k] - H.lo[k]);
+    const l = new DataView(buffer).getUint32(0, true), H = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, l))), n = this._fileCount; if (H.format !== 'werewolf-shape' || H.vertexCount !== n) throw new Error('That base model does not fit this version of the designer');
+    const q = new Uint16Array(buffer, 4 + l, n * 3), rest = new Float32Array(this.vertexCount * 4); for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) rest[i * 4 + k] = H.lo[k] + q[i * 3 + k] / 65535 * (H.hi[k] - H.lo[k]);
+    this._paws(rest, H.hand);
     return { rest, joints: H.joints, hand: H.hand, tail: H.tail, middle: H.middle, low: H.low };
   }
   /** Switch to a base model from readBase, or back to the sculpted one with null. arrays.rest changes too, so give the renderer the mesh again. */
