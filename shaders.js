@@ -770,8 +770,15 @@ ${marked ? `    for (var k = 0u; k < u32(g.soft.w); k++) {
     alb *= smoothstep(.27, .33, r); alb *= mix(1., .1, smoothstep(.72, .8, r) * (1. - smoothstep(.86, 1.2, r))); rough = .06; glow = g.cEye.rgb * iris * smoothstep(.27, .4, r) * .06;
   } else if (i.kind == 2u) { alb = vec3f(.012, .011, .012); rough = .3 + .16 * noise(i.rest * 500.); n = safeN(n + (vec3f(noise(i.rest * 520.), noise(i.rest * 520. + 9.), noise(i.rest * 520. + 21.)) - .5) * .4); }
   else if (i.kind == 3u) { alb = vec3f(.035, .03, .027); rough = .33; }
-  else if (i.kind == 4u) { alb = vec3f(.62, .55, .42); rough = .22; }
-  else if (i.kind == 5u) { alb = vec3f(.16, .035, .035); rough = .3; }
+  else if (i.kind == 4u) { // enamel: ivory with a yellower neck, faint growth lines and a paler tip. nose is the height up the crown
+    let up = i.nose; let grain = noise(i.rest * vec3f(900., 130., 900.)); let stain = noise(i.rest * 210.);
+    alb = mix(vec3f(.40, .28, .135), vec3f(.66, .59, .45), smoothstep(-.05, .5, up + (stain - .5) * .25)) * (.9 + .16 * grain); rough = .2 + .12 * grain;
+  }
+  else if (i.kind == 5u) {
+    alb = vec3f(.16, .035, .035); rough = .3;
+    // the gums carry 1 in nose. They are pink with black patches along the teeth, and turn into the dark skin of the lips away from them
+    if (i.nose > .5) { alb = mix(alb * .15 + vec3f(.019, .0155, .0145), mix(vec3f(.022, .015, .016), vec3f(.066, .023, .023), smoothstep(.38, .62, noise(i.rest * 120.))), smoothstep(.3, .9, i.dark)); rough = mix(.45, .28, i.dark); }
+  }
   let h = hash31(vec3f(i.pos.xy, g.frame.z));
   let tk = through(i.w + n * .003, keyMap, g.keyVp, g.range.x, g.frame.w + .003, h, 5).x; let tr = through(i.w + n * .003, rimMap, g.rimVp, g.range.y, .005, h, 4).x;
   let deep = mix(1., .16, fuzz); // skin sits in the shade of the fur above it

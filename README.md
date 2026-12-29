@@ -74,6 +74,12 @@ The back and rim of the ear have fur under a centimetre long. The inside has a p
 
 An ear is thin enough for light to cross it. `earGlow` in `shaders.js` lights the side away from a lamp with what gets through: soft and reddish, since blood absorbs the other colours, and stronger toward the tip, where the ear is thinner. Something solid behind the ear still blocks it. Light through ears, under Fur, sets the strength.
 
+## Teeth
+
+The mouth holds a wolf's 42 teeth: three-lobed incisors, curved canines with a cutting edge behind, pointed premolars, the large carnassials (`P4` above, `m1` below) and the molars, set in a low ridge of gum. `tools/teeth/build.py` makes them from outlines judged by eye from photos of snarling and yawning wolves and dogs. The canines' width at the gum and the carnassials start from published measurements of wolves, and the other sizes are estimates. The canines are about a third larger than life, and the lower pair rides outside the lip.
+
+To change a tooth, edit its outline, size or place in that file and run `python build.py` in its folder (it needs numpy). It replaces the teeth in `werewolf.bin` and in every other base model, setting them on that model's own lips, and leaves all other vertices as they are. Run it after fitting a new base model too. The header of `werewolf.bin` lists which parts are the `fangs`, which the Fangs and Lower fangs sliders lengthen, and which are the `gums`.
+
 ## Scars and painted markings
 
 The Marks tab puts up to eight ready-made shapes on chosen places. `SHAPES` in `marks.js` lists them, each as a few strokes, and `PLACES` lists the spots. To add one, add an entry there. New shapes also need a usual place in `START`.

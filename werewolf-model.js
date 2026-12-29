@@ -228,16 +228,17 @@ export class WerewolfModel {
 
   // ---- bake once: head-space coordinates and falloff masks for every vertex the face sliders can touch
   _bakeHead() {
-    const R = this.arrays.rest, n = this.vertexCount, tags = this.header.partTags, grp = this.header.partGroups, list = [];
+    const H = this.header, R = this.arrays.rest, n = this.vertexCount, tags = this.header.partTags, grp = this.header.partGroups, list = [];
     const near = (q, c, r0, r1) => sst(r1, r0, Math.hypot(q[0] - c[0], q[1] - c[1], q[2] - c[2]));
     for (let i = 0; i < n; i++) { const q = toHead(R[i * 4], R[i * 4 + 1], R[i * 4 + 2]); if (Math.hypot(q[0], q[1], q[2] - .05) < .33) list.push(i); }
+    const fangOf = i => H.fangs?.upper.includes(i) ? 1 : H.fangs?.lower.includes(i) ? 2 : 0;
     const M = ['mz', 'mw', 'md', 'nose', 'bridge', 'brow', 'cheek', 'jaw', 'ear', 'eye', 'eyeWide', 'lid', 'belly'];
-    const h = this._h = { n: list.length, idx: Uint32Array.from(list), q: new Float32Array(list.length * 3), sx: new Float32Array(list.length), rigid: new Uint8Array(list.length), kind: new Uint8Array(list.length), tag: new Float32Array(list.length * 3) };
+    const h = this._h = { n: list.length, idx: Uint32Array.from(list), q: new Float32Array(list.length * 3), sx: new Float32Array(list.length), rigid: new Uint8Array(list.length), kind: new Uint8Array(list.length), fang: new Uint8Array(list.length), tag: new Float32Array(list.length * 3) };
     for (const m of M) h[m] = new Float32Array(list.length);
     const cache = new Map();
     list.forEach((i, j) => {
       const p = this.part[i], g = grp[p], s = R[i * 4] < 0 ? -1 : 1, q = toHead(Math.abs(R[i * 4]), R[i * 4 + 1], R[i * 4 + 2]);
-      h.q.set(q, j * 3); h.sx[j] = s; h.kind[j] = g;
+      h.q.set(q, j * 3); h.sx[j] = s; h.kind[j] = g; h.fang[j] = fangOf(p);
       let e = q; const rigid = g === 1 || g === 4;                        // eyeballs and teeth move as solid pieces
       if (rigid) { const t = tags[p]; e = toHead(Math.abs(t[0]), t[1], t[2]); h.rigid[j] = 1; }
       h.tag.set(e, j * 3);
@@ -320,12 +321,12 @@ export class WerewolfModel {
       let X = h.q[a], Y = h.q[a + 1], Z = h.q[a + 2], dx = 0, dy = 0, dz = 0;
       const rigid = h.rigid[j];
       if (kind === 4) { // teeth lengthen from the root; the canines take the full amount, the lower pair has its own slider
-        const lower = tx > .026 && tz > .180 && ty < -.06, upper = tx > .020 && tz > .180 && ty > -.06, k = 1 + (lower ? tu : upper ? fg : fg * .3), g = 1 + (k - 1) * .35;
+        const lower = h.fang[j] === 2, upper = h.fang[j] === 1, k = 1 + (lower ? tu : upper ? fg : fg * .3), g = 1 + (k - 1) * .35;
         X = tx + (X - tx) * (lower ? (k > 1 ? 1 + (k - 1) * 1.7 : k) : g); Y = ty + (Y - ty) * k; Z = tz + (Z - tz) * g;
       }
       const ex = rigid ? tx : X, ey = rigid ? ty : Y, ez = rigid ? tz : Z;   // where the fields are sampled
-      dz += len * h.mz[j];
-      dx += ex * wid * h.mw[j];
+      dz += len * (h.mz[j] + (kind === 4 ? (Z - tz) * cl((tz - .072) / .051, 0, 1) / .1445 : 0)); // the tooth row stretches with the muzzle, so its teeth never crowd or part
+      dx += (kind === 4 ? X : ex) * wid * h.mw[j]; // teeth narrow with the muzzle, for the same reason
       dy += (ey + .045) * dep * (dep < 0 && ey < -.045 ? .4 : 1) * h.md[j]; // a shallow muzzle keeps most of its lower jaw
       dy += br * h.bridge[j];
       if (h.nose[j]) { const w = h.nose[j] * ns; dx += ex * w; dy += (ey - .016) * w; dz += (ez - .224) * w * .8; }
